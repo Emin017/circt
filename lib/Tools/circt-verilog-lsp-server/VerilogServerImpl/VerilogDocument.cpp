@@ -438,8 +438,8 @@ void VerilogDocument::findReferencesOf(
     references.push_back(getLspLocation(referenceRange));
 }
 
-llvm::json::Value
-VerilogDocument::getModuleConnectivity(llvm::StringRef moduleName) {
+const slang::ast::InstanceBodySymbol *
+VerilogDocument::findModule(llvm::StringRef moduleName) {
   if (failed(compilation))
     return nullptr;
   for (const auto *inst : (*compilation)->getRoot().topInstances) {
@@ -449,9 +449,35 @@ VerilogDocument::getModuleConnectivity(llvm::StringRef moduleName) {
         llvm::StringRef(inst->body.name.data(), inst->body.name.size()) !=
             moduleName)
       continue;
-    return collectModuleConnectivity(inst->body, [&](slang::SourceRange range) {
-      return getLspLocation(range);
-    });
+    return &inst->body;
   }
   return nullptr;
+}
+
+llvm::json::Value
+VerilogDocument::getModuleConnectivity(llvm::StringRef moduleName) {
+  auto *body = findModule(moduleName);
+  if (!body)
+    return nullptr;
+  return collectModuleConnectivity(
+      *body, [&](slang::SourceRange range) { return getLspLocation(range); });
+}
+
+llvm::json::Value
+VerilogDocument::getSignalDrivers(llvm::StringRef moduleName,
+                                  const SignalDriversQuery &query) {
+  auto *body = findModule(moduleName);
+  if (!body)
+    return nullptr;
+  const ModuleDriverIndex *index;
+  {
+    std::lock_guard<std::mutex> lock(driverIndexMutex);
+    auto &entry =
+        driverIndices[llvm::StringRef(body->name.data(), body->name.size())];
+    if (!entry)
+      entry = std::make_unique<ModuleDriverIndex>(*body);
+    index = entry.get();
+  }
+  return index->query(
+      query, [&](slang::SourceRange range) { return getLspLocation(range); });
 }

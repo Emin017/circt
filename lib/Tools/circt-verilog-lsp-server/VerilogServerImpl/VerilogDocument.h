@@ -29,7 +29,10 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/LSP/Protocol.h"
 
+#include "VerilogConnectivity.h"
 #include "VerilogIndex.h"
+
+#include <mutex>
 
 namespace circt {
 namespace lsp {
@@ -79,12 +82,27 @@ public:
   /// `moduleName` is empty. Returns null if there is no such module.
   llvm::json::Value getModuleConnectivity(llvm::StringRef moduleName);
 
+  /// Describe what drives a signal of module `moduleName` (see
+  /// ModuleDriverIndex), or of the document's first module when `moduleName`
+  /// is empty. Returns null if there is no such module, signal or port.
+  /// Thread-safe.
+  llvm::json::Value getSignalDrivers(llvm::StringRef moduleName,
+                                     const SignalDriversQuery &query);
+
   std::optional<uint32_t> lspPositionToOffset(const llvm::lsp::Position &pos);
   const char *getPointerFor(const llvm::lsp::Position &pos);
 
 private:
   std::optional<std::pair<slang::BufferID, llvm::SmallString<128>>>
   getOrOpenFile(llvm::StringRef filePath);
+
+  /// The body of module `moduleName` defined in this document, or of its
+  /// first module when `moduleName` is empty.
+  const slang::ast::InstanceBodySymbol *findModule(llvm::StringRef moduleName);
+
+  /// Driver indices of this document's modules, built on first use.
+  std::mutex driverIndexMutex;
+  llvm::StringMap<std::unique_ptr<ModuleDriverIndex>> driverIndices;
 
   VerilogServerContext &globalContext;
 

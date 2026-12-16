@@ -167,6 +167,13 @@ VerilogTextFile::getModuleConnectivity(llvm::StringRef moduleName) {
   return doc ? doc->getModuleConnectivity(moduleName) : nullptr;
 }
 
+llvm::json::Value
+VerilogTextFile::getSignalDrivers(llvm::StringRef moduleName,
+                                  const SignalDriversQuery &query) {
+  auto doc = getDocument();
+  return doc ? doc->getSignalDrivers(moduleName, query) : nullptr;
+}
+
 std::shared_ptr<VerilogDocument> VerilogTextFile::getDocument() {
   std::scoped_lock<std::shared_mutex> lk(docMutex);
   return document;

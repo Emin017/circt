@@ -44,6 +44,60 @@ bool fromJSON(const json::Value &value, ModuleConnectivityParams &result,
          o.mapOptional("module", result.module);
 }
 
+/// Parameters of the `circt/signalDrivers` request.
+struct SignalDriversParams {
+  /// The document defining the module.
+  TextDocumentIdentifier textDocument;
+  /// The module; the document's first module if empty.
+  std::string module;
+  circt::lsp::SignalDriversQuery query;
+};
+
+bool fromJSON(const json::Value &value, SignalDriversParams &result,
+              json::Path path) {
+  json::ObjectMapper o(value, path);
+  if (!o || !o.map("textDocument", result.textDocument) ||
+      !o.mapOptional("module", result.module) ||
+      !o.mapOptional("signal", result.query.signal))
+    return false;
+  const auto *object = value.getAsObject();
+  if (const auto *port = object->getObject("instancePort")) {
+    auto instance = port->getString("instance");
+    auto name = port->getString("port");
+    if (!instance || !name) {
+      path.field("instancePort").report("expected an instance and a port");
+      return false;
+    }
+    result.query.instancePort = {instance->str(), name->str()};
+  }
+  if (const auto *follow = object->getObject("follow")) {
+    if (const auto *prefixes = follow->getArray("prefixes")) {
+      result.query.followPrefixes.clear();
+      for (const auto &prefix : *prefixes)
+        if (auto str = prefix.getAsString())
+          result.query.followPrefixes.push_back(str->str());
+    }
+    if (auto depth = follow->getInteger("depth"))
+      result.query.followDepth = unsigned(std::max<int64_t>(0, *depth));
+  }
+  if (const auto *values = object->getObject("values")) {
+    auto &out = result.query.values.emplace();
+    for (const auto &[name, value] : *values) {
+      auto bits = value.getAsString();
+      if (!bits) {
+        path.field("values").field(name).report("expected a bit string");
+        return false;
+      }
+      out[name.str()] = bits->str();
+    }
+  }
+  if (result.query.signal.empty() && !result.query.instancePort) {
+    path.report("expected a signal or an instancePort");
+    return false;
+  }
+  return true;
+}
+
 struct LSPServer {
 
   LSPServer(const circt::lsp::LSPServerOptions &options,
@@ -83,6 +137,8 @@ struct LSPServer {
 
   void onModuleConnectivity(const ModuleConnectivityParams &params,
                             Callback<json::Value> reply);
+  void onSignalDrivers(const SignalDriversParams &params,
+                       Callback<json::Value> reply);
 
   //===--------------------------------------------------------------------===//
   // Fields
@@ -139,7 +195,8 @@ void LSPServer::onInitialize(const InitializeParams &params,
       },
       {"definitionProvider", true},
       {"referencesProvider", true},
-      {"experimental", json::Object{{"moduleConnectivityProvider", true}}},
+      {"experimental", json::Object{{"moduleConnectivityProvider", true},
+                                    {"signalDriversProvider", true}}},
   };
 
   json::Object result{
@@ -225,6 +282,12 @@ void LSPServer::onModuleConnectivity(const ModuleConnectivityParams &params,
   reply(server.getModuleConnectivity(params.textDocument.uri, params.module));
 }
 
+void LSPServer::onSignalDrivers(const SignalDriversParams &params,
+                                Callback<json::Value> reply) {
+  reply(server.getSignalDrivers(params.textDocument.uri, params.module,
+                                params.query));
+}
+
 //===----------------------------------------------------------------------===//
 // Entry Point
 //===----------------------------------------------------------------------===//
@@ -264,6 +327,8 @@ circt::lsp::runVerilogLSPServer(const circt::lsp::LSPServerOptions &options,
   // Connectivity
   messageHandler.method("circt/moduleConnectivity", &lspServer,
                         &LSPServer::onModuleConnectivity);
+  messageHandler.method("circt/signalDrivers", &lspServer,
+                        &LSPServer::onSignalDrivers);
 
   // Run the main loop of the transport.
   if (Error error = transport.run(messageHandler)) {

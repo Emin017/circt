@@ -1,0 +1,276 @@
+// RUN: circt-verilog-lsp-server -lit-test < %s | FileCheck %s
+// REQUIRES: slang
+// Avoid Slang-internal valgrind errors about 'Conditional jump or move depends on uninitialised value(s)'.
+// UNSUPPORTED: valgrind
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"verilog","capabilities":{},"trace":"off"}}
+// -----
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri":"test:///top.sv",
+  "languageId":"verilog",
+  "version":1,
+  "text":"module child(input logic [3:0] i, output logic [3:0] o);\n  assign o = ~i;\nendmodule\n\nmodule top(input logic clock, input logic reset, input logic en, input logic s, input logic t, input logic [1:0] sel, input logic [3:0] a, input logic [3:0] b, input logic [0:7] asc, output logic [3:0] q, output logic [3:0] y, output logic [3:0] z);\n  wire [3:0] _c_o;\n  wire _sel_T = s & t;\n  wire [3:0] _GEN = _sel_T ? a : _c_o;\n  wire [3:0] m = en ? _GEN : 4'h7;\n  wire [3:0] w = asc[2] ? a : b;\n  logic [3:0] r;\n  child c(.i(_GEN ^ b), .o(_c_o));\n  child c2(.i(a), .o());\n  always @(posedge clock or negedge reset) begin\n    if (!reset)\n      r <= 4'h0;\n    else if (en)\n      r <= m;\n  end\n  always_comb begin\n    case (sel)\n      2'h0: y = a;\n      default: y = b;\n    endcase\n  end\n  always_comb begin\n    casez (sel)\n      2'b1?: z = a;\n      default: z = b;\n    endcase\n  end\n  assign q = r;\nendmodule\n"
+}}}
+// -----
+{"jsonrpc":"2.0","id":1,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"r"
+}}
+// A register assigned in a block with two edges. Without values: the
+// drivers and the names that decide between them.
+// CHECK-LABEL: "id": 1,
+// CHECK:       "childPorts": {},
+// CHECK-NEXT:  "drivers": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "clock": [
+// CHECK-NEXT:        {
+// CHECK-NEXT:          "edge": "posedge",
+// CHECK-NEXT:          "signal": "clock"
+// CHECK-NEXT:        },
+// CHECK-NEXT:        {
+// CHECK-NEXT:          "edge": "negedge",
+// CHECK-NEXT:          "signal": "reset"
+// CHECK-NEXT:        }
+// CHECK-NEXT:      ],
+// CHECK-NEXT:      "lhs": [
+// CHECK-NEXT:        "r"
+// CHECK-NEXT:      ],
+// `r <= 4'h0` on line 16 (0-based 15).
+// CHECK-NEXT:      "location": {
+// CHECK:               "line": 15
+// CHECK:             "uri": "test:///top.sv"
+// CHECK:           "procedural": true
+// CHECK:         "lhs": [
+// CHECK-NEXT:        "r"
+// CHECK:               "line": 17
+// CHECK:       "needs": [
+// CHECK-NEXT:    "reset",
+// CHECK-NEXT:    "m",
+// CHECK-NEXT:    "en"
+// CHECK-NEXT:  ],
+// CHECK-NEXT:  "signal": {
+// CHECK-NEXT:    "name": "r"
+// CHECK-NEXT:  }
+// CHECK-NOT:   "evaluation"
+// -----
+{"jsonrpc":"2.0","id":2,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"r", "values":{"reset":"1","en":"1","m":"0101"}
+}}
+// Out of reset and enabled: the second driver, whose operand is `m`.
+// CHECK-LABEL: "id": 2,
+// CHECK:       "evaluation": {
+// CHECK-NEXT:    "active": 1,
+// CHECK-NEXT:    "decisions": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "reset",
+// CHECK-NEXT:        "value": "1"
+// CHECK-NEXT:      },
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "en",
+// CHECK-NEXT:        "value": "1"
+// CHECK-NEXT:      }
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "holds": [
+// CHECK-NEXT:      false,
+// CHECK-NEXT:      true
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "name": "m",
+// CHECK-NEXT:      "names": [
+// CHECK-NEXT:        "m"
+// CHECK-NEXT:      ]
+// CHECK-NEXT:    }
+// CHECK-NEXT:  },
+// -----
+{"jsonrpc":"2.0","id":3,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"r", "values":{"reset":"1","en":"x"}
+}}
+// An unknown enable: no active driver, and the conditions' values.
+// CHECK-LABEL: "id": 3,
+// CHECK:       "evaluation": {
+// CHECK-NEXT:    "decisions": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "reset",
+// CHECK-NEXT:        "value": "1"
+// CHECK-NEXT:      },
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "en",
+// CHECK-NEXT:        "value": "x"
+// CHECK-NEXT:      }
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "holds": [
+// CHECK-NEXT:      false,
+// CHECK-NEXT:      null
+// CHECK-NEXT:    ]
+// CHECK-NEXT:  },
+// -----
+{"jsonrpc":"2.0","id":4,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"m"
+}}
+// The names needed include the `_` temporaries' definitions, down to names
+// without the prefix, and the child output `_c_o`.
+// CHECK-LABEL: "id": 4,
+// CHECK:       "childPorts": {
+// CHECK-NEXT:    "_c_o": {
+// CHECK-NEXT:      "instance": "c",
+// CHECK-NEXT:      "port": "o"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  },
+// CHECK:       "needs": [
+// CHECK-NEXT:    "en",
+// CHECK-NEXT:    "_GEN",
+// CHECK-NEXT:    "_sel_T",
+// CHECK-NEXT:    "a",
+// CHECK-NEXT:    "_c_o",
+// CHECK-NEXT:    "s",
+// CHECK-NEXT:    "t"
+// CHECK-NEXT:  ],
+// -----
+{"jsonrpc":"2.0","id":5,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"m", "follow":{"depth":1}
+}}
+// One definition deep: what `_GEN` reads, but not what `_sel_T` reads.
+// CHECK-LABEL: "id": 5,
+// CHECK:       "needs": [
+// CHECK-NEXT:    "en",
+// CHECK-NEXT:    "_GEN",
+// CHECK-NEXT:    "_sel_T",
+// CHECK-NEXT:    "a",
+// CHECK-NEXT:    "_c_o"
+// CHECK-NEXT:  ],
+// -----
+{"jsonrpc":"2.0","id":6,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"_GEN", "values":{"s":"1","t":"0","a":"0011","_c_o":"1111"}
+}}
+// `_sel_T` has no value: it is computed from its definition, `s & t`.
+// CHECK-LABEL: "id": 6,
+// CHECK:       "evaluation": {
+// CHECK-NEXT:    "active": 0,
+// CHECK-NEXT:    "decisions": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "_sel_T",
+// CHECK-NEXT:        "value": "0"
+// CHECK-NEXT:      }
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "holds": [
+// CHECK-NEXT:      true
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "name": "_c_o",
+// -----
+{"jsonrpc":"2.0","id":7,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"m", "values":{"en":"x"}
+}}
+// An unknown `?:` condition.
+// CHECK-LABEL: "id": 7,
+// CHECK:       "evaluation": {
+// CHECK-NEXT:    "active": 0,
+// CHECK-NEXT:    "decisions": [],
+// CHECK-NEXT:    "holds": [
+// CHECK-NEXT:      true
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "names": [
+// CHECK-NEXT:        "en",
+// CHECK-NEXT:        "_GEN"
+// CHECK-NEXT:      ]
+// CHECK-NEXT:    },
+// CHECK-NEXT:    "undecided": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "en",
+// CHECK-NEXT:        "value": "x"
+// -----
+{"jsonrpc":"2.0","id":8,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"w", "values":{"asc":"10110010"}
+}}
+// `asc` is declared [0:7], so asc[2] is the third bit from the left.
+// CHECK-LABEL: "id": 8,
+// CHECK:       "decisions": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "name": "asc",
+// CHECK-NEXT:        "value": "0xb2"
+// CHECK:           "selected": {
+// CHECK-NEXT:      "name": "a",
+// -----
+{"jsonrpc":"2.0","id":9,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"y", "values":{"sel":"01"}
+}}
+// No case item matches: the default arm.
+// CHECK-LABEL: "id": 9,
+// CHECK:       "active": 1,
+// CHECK:         "holds": [
+// CHECK-NEXT:      false,
+// CHECK-NEXT:      true
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "name": "b",
+// -----
+{"jsonrpc":"2.0","id":10,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"z", "values":{"sel":"11"}
+}}
+// casez: `2'b1?` matches 11.
+// CHECK-LABEL: "id": 10,
+// CHECK:       "active": 0,
+// CHECK:         "holds": [
+// CHECK-NEXT:      true,
+// CHECK-NEXT:      false
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "name": "a",
+// -----
+{"jsonrpc":"2.0","id":11,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "instancePort":{"instance":"c","port":"i"}, "values":{"b":"0001"}
+}}
+// What drives a child's input port: the parent's connection, an expression.
+// CHECK-LABEL: "id": 11,
+// CHECK:       "connection": {
+// CHECK-NEXT:    "direction": "input",
+// CHECK-NEXT:    "instance": "c",
+// CHECK-NEXT:    "location": {
+// CHECK:         "module": "child",
+// CHECK-NEXT:    "port": "i"
+// CHECK-NEXT:  },
+// CHECK-NEXT:  "evaluation": {
+// CHECK-NEXT:    "decisions": [],
+// CHECK-NEXT:    "selected": {
+// CHECK-NEXT:      "names": [
+// CHECK-NEXT:        "_GEN",
+// CHECK-NEXT:        "b"
+// CHECK-NEXT:      ]
+// CHECK-NEXT:    }
+// CHECK-NEXT:  },
+// CHECK-NEXT:  "needs": [
+// CHECK-NEXT:    "_GEN",
+// CHECK-NEXT:    "b",
+// -----
+{"jsonrpc":"2.0","id":12,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "instancePort":{"instance":"c2","port":"i"}
+}}
+// A plain connection names its signal.
+// CHECK-LABEL: "id": 12,
+// CHECK:       "connection": {
+// CHECK:         "port": "i",
+// CHECK-NEXT:    "signal": "a"
+// -----
+{"jsonrpc":"2.0","id":13,"method":"circt/signalDrivers","params":{
+  "textDocument":{"uri":"test:///top.sv"},"module":"top",
+  "signal":"nope"
+}}
+// An unknown signal yields null.
+// CHECK-LABEL: "id": 13,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": null
+// -----
+{"jsonrpc":"2.0","id":14,"method":"shutdown"}
+// -----
+{"jsonrpc":"2.0","method":"exit"}

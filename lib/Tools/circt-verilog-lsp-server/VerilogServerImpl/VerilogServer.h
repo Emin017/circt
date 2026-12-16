@@ -22,6 +22,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/LSP/Protocol.h"
 
+#include "VerilogConnectivity.h"
+
 #include <memory>
 #include <optional>
 #include <vector>
@@ -80,6 +82,13 @@ public:
   /// document. Returns null if the document or module is unknown.
   llvm::json::Value getModuleConnectivity(const URIForFile &uri,
                                           llvm::StringRef moduleName);
+
+  /// Describe what drives a signal of module `moduleName` defined in the
+  /// given document (see ModuleDriverIndex). Returns null if the document,
+  /// module, signal or port is unknown.
+  llvm::json::Value getSignalDrivers(const URIForFile &uri,
+                                     llvm::StringRef moduleName,
+                                     const SignalDriversQuery &query);
 
 private:
   struct Impl;

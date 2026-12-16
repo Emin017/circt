@@ -72,6 +72,11 @@ public:
   /// Thread-safe; acquires docMutex.
   llvm::json::Value getModuleConnectivity(llvm::StringRef moduleName);
 
+  /// Describe what drives a signal of a module defined in this file.
+  /// Thread-safe; acquires docMutex.
+  llvm::json::Value getSignalDrivers(llvm::StringRef moduleName,
+                                     const SignalDriversQuery &query);
+
   /// Return document for read access.
   /// Thread-safe; acquires docMutex.
   std::shared_ptr<VerilogDocument> getDocument();

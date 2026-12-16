@@ -8,7 +8,8 @@
 // CHECK-NEXT:    "capabilities": {
 // CHECK-NEXT:      "definitionProvider": true,
 // CHECK-NEXT:      "experimental": {
-// CHECK-NEXT:        "moduleConnectivityProvider": true
+// CHECK-NEXT:        "moduleConnectivityProvider": true,
+// CHECK-NEXT:        "signalDriversProvider": true
 // CHECK-NEXT:      },
 // CHECK-NEXT:      "referencesProvider": true,
 // CHECK-NEXT:      "textDocumentSync": {
