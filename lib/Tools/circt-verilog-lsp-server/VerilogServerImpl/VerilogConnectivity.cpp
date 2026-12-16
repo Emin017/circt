@@ -76,10 +76,19 @@ struct ConnectivityCollector
   using Base = ast::ASTVisitor<ConnectivityCollector, ast::VisitFlags::AllGood>;
 
   ConnectivityCollector(
-      llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> toLocation)
-      : toLocation(toLocation) {}
+      llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> lspLocation)
+      : lspLocation(lspLocation) {}
 
-  llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> toLocation;
+  llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> lspLocation;
+
+  /// The location of `range` as JSON. The URI is copied: converting the
+  /// `Location` itself would keep a reference to its URI string, which does
+  /// not outlive this call.
+  llvm::json::Value toLocation(slang::SourceRange range) {
+    auto location = lspLocation(range);
+    return llvm::json::Object{{"uri", location.uri.uri().str()},
+                              {"range", location.range}};
+  }
 
   NameSet declared;
   llvm::json::Array statements;

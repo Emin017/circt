@@ -52,6 +52,9 @@
 // CHECK-NEXT:          "start": {
 // CHECK-NEXT:            "character": 19,
 // CHECK-NEXT:            "line": 12
+// CHECK-NEXT:          }
+// CHECK-NEXT:        },
+// CHECK-NEXT:        "uri": "test:///top.sv"
 // CHECK:           "port": "o",
 // CHECK-NEXT:      "signals": [
 // CHECK-NEXT:        "w"
