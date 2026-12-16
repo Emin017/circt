@@ -9,6 +9,10 @@
 // CHECK-NEXT:      "definitionProvider": true,
 // CHECK-NEXT:      "experimental": {
 // CHECK-NEXT:        "moduleConnectivityProvider": true,
+// CHECK-NEXT:        "reservedWords": [
+// CHECK-NEXT:          "accept_on",
+// CHECK:               "ENABLE_INITIAL_REG_"
+// CHECK-NEXT:        ],
 // CHECK-NEXT:        "signalDriversProvider": true,
 // CHECK-NEXT:        "sourceLocationsProvider": true
 // CHECK-NEXT:      },

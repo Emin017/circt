@@ -76,7 +76,7 @@ struct ReservedWordsCreator {
   static void *call() {
     auto set = std::make_unique<StringSet<>>();
     static const char *const reservedWords[] = {
-#include "ReservedWords.def"
+#include "circt/Dialect/SV/ReservedWords.def"
     };
     for (auto *word : reservedWords)
       set->insert(word);

@@ -29,6 +29,19 @@ using namespace llvm::lsp;
 
 namespace {
 
+/// The words ExportVerilog and the debug info emitters avoid as identifiers,
+/// renaming `word` to `word_<n>` (see sv::legalizeName). Clients use them to
+/// recognize such renamed names.
+json::Array reservedWords() {
+  static const char *const words[] = {
+#include "circt/Dialect/SV/ReservedWords.def"
+  };
+  json::Array out;
+  for (const char *word : words)
+    out.push_back(word);
+  return out;
+}
+
 /// Parameters of the `circt/moduleConnectivity` request.
 struct ModuleConnectivityParams {
   /// The document defining the module.
@@ -246,7 +259,8 @@ void LSPServer::onInitialize(const InitializeParams &params,
       {"referencesProvider", true},
       {"experimental", json::Object{{"moduleConnectivityProvider", true},
                                     {"signalDriversProvider", true},
-                                    {"sourceLocationsProvider", true}}},
+                                    {"sourceLocationsProvider", true},
+                                    {"reservedWords", reservedWords()}}},
   };
 
   json::Object result{
