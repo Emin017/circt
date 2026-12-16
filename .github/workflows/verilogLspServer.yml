@@ -1,0 +1,114 @@
+name: circt-verilog-lsp-server
+
+# Builds only circt-verilog-lsp-server and the lit tools its tests need, runs
+# test/Tools/circt-verilog-lsp-server, with sccache, and on a push to the
+# branch publishes the binary as the `verilog-lsp-server` release.  chisdi's
+# CI downloads it from there for its VS Code end-to-end tests.
+
+on:
+  push:
+    branches:
+      - verilog-lsp-connectivity
+  pull_request:
+    branches:
+      - verilog-lsp-connectivity
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Never cancel a push run: it may be publishing the release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RELEASE_TAG: verilog-lsp-server
+  ASSET: circt-verilog-lsp-server-linux-x64.tar.gz
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # Room for the LLVM build tree and the compiler cache.  Keeps the
+      # preinstalled clang (large-packages would remove it).
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
+      - name: Get CIRCT and LLVM
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 1
+          submodules: "true"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build lld
+
+      - name: sccache
+        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        with:
+          variant: sccache
+          key: verilog-lsp-server-${{ runner.os }}-clang-release-assert
+          max-size: 2G
+          save: ${{ github.event_name == 'push' }}
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S llvm/llvm -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DLLVM_ENABLE_LLD=ON \
+            -DLLVM_ENABLE_ASSERTIONS=ON \
+            -DLLVM_ENABLE_PROJECTS=mlir \
+            -DLLVM_EXTERNAL_PROJECTS=circt \
+            -DLLVM_EXTERNAL_CIRCT_SOURCE_DIR="$PWD" \
+            -DLLVM_TARGETS_TO_BUILD=host \
+            -DLLVM_STATIC_LINK_CXX_STDLIB=ON \
+            -DLLVM_ENABLE_ZSTD=OFF \
+            -DLLVM_PARALLEL_LINK_JOBS=2 \
+            -DCIRCT_SLANG_FRONTEND_ENABLED=ON
+
+      - name: Build
+        run: |
+          ninja -C build circt-verilog-lsp-server FileCheck count not split-file
+          sccache --show-stats
+
+      - name: Test
+        run: build/bin/llvm-lit -v test/Tools/circt-verilog-lsp-server
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/bin/circt-verilog-lsp-server dist/
+          echo "$GITHUB_SHA" > dist/COMMIT
+          tar -czf "$ASSET" -C dist circt-verilog-lsp-server COMMIT
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: circt-verilog-lsp-server-linux-x64
+          path: ${{ env.ASSET }}
+
+      - name: Publish release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Replace the asset in place, so the release never disappears.  The
+          # tag stays where it was first made; COMMIT in the tarball and the
+          # notes name the commit the binary was built from.
+          notes="circt-verilog-lsp-server built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}."
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 ||
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --prerelease \
+              --title "circt-verilog-lsp-server (${GITHUB_REF_NAME})" --notes "$notes"
+          gh release upload "$RELEASE_TAG" "$ASSET" --clobber
+          gh release edit "$RELEASE_TAG" --notes "$notes"
