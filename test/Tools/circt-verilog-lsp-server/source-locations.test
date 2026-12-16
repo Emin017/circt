@@ -4,7 +4,7 @@
 // UNSUPPORTED: valgrind
 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"verilog","capabilities":{},"trace":"off"}}
 // -----
-{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"test:///top.sv","languageId":"verilog","version":1,"text":"module Child(input logic a, output logic y);\n  assign y = a;\nendmodule\nmodule Top(\n  input  logic       clk,\t// src/Top.scala:3:7\n  input  logic       sel,\t// src/Top.scala:4:7\n  input  logic [3:0] d,\t// @[src/Top.scala:5:7]\n  output logic [3:0] q\t// src/Top.scala:6:7\n);\n  logic [3:0] r;\t// src/Top.scala:10:15\n  wire  [3:0] m =\n    sel ? d : r;\t// src/Top.scala:11:{9,20}, :12:3\n  wire        c_y;\n  always_ff @(posedge clk) begin\n    if (sel)\t// src/Top.scala:13:5\n      r <= m;\t// src/Top.scala:14:7\n    else\n      r <= 4'h0;\t// src/Top.scala:16:7\n  end\n  Child c (\t// src/Top.scala:20:21\n    .a (m[0]),\t// src/Top.scala:21:5\n    .y (c_y)\n  );\n  assign q = r;\t// \"not // a location\", src/Top.scala:22:5, include/test.mlir:2:5\nendmodule"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"test:///top.sv","languageId":"verilog","version":1,"text":"module Child(input logic a, output logic y);\n  assign y = a;\nendmodule\nmodule Top(\n  input  logic       clk,\t// src/Top.scala:3:7\n  input  logic       sel,\t// src/Top.scala:4:7\n  input  logic [3:0] d,\t// @[src/Top.scala:5:7]\n  output logic [3:0] q\t// src/Top.scala:6:7\n);\n  logic [3:0] r;\t// src/Top.scala:10:15\n  wire  [3:0] m =\n    sel ? d : r;\t// src/Top.scala:11:{9,20}, :12:3\n  wire        c_y;\n  always_ff @(posedge clk) begin\n    if (sel)\t// src/Top.scala:13:5\n      r <= m;\t// src/Top.scala:14:7\n    else\n      r <= 4'h0;\t// src/Top.scala:16:7\n  end\n  Child c (\t// src/Top.scala:20:21\n    .a (m[0]),\t// src/Top.scala:21:5\n    .y (c_y)\n  );\n  assign q = r;\t// \"not // a location\", src/Top.scala:22:5, include/test.mlir:2:5\n  wire r_1 = r[1];\t// src/Top.scala:30:5\nendmodule"}}}
 // -----
 {"jsonrpc":"2.0","id":1,"method":"circt/moduleSymbols","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top"}}
 // Ports and declarations, with the locations in both comment styles, several
@@ -148,6 +148,24 @@
 // CHECK:             "character": 4,
 // CHECK-NEXT:        "line": 1
 // CHECK:         "uri": "file://{{.*}}include/test.mlir"
+// -----
+{"jsonrpc":"2.0","id":10,"method":"circt/moduleSymbols","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top","names":["r"]}}
+// Only the declarations asked for, with the names firtool made from them.
+// CHECK-LABEL: "id": 10,
+// CHECK:       "declarations": [
+// CHECK-NEXT:    {
+// CHECK:           "name": "r",
+// CHECK:           "name": "r_1",
+// CHECK-NEXT:      "sources": [
+// CHECK-NEXT:        {
+// CHECK-NEXT:          "column": 5,
+// CHECK-NEXT:          "file": "src/Top.scala",
+// CHECK-NEXT:          "line": 30
+// CHECK-NEXT:        }
+// CHECK-NEXT:      ]
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ],
+// CHECK-NEXT:  "module": "Top",
 // -----
 {"jsonrpc":"2.0","id":9,"method":"shutdown"}
 // -----

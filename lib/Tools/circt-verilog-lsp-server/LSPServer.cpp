@@ -130,7 +130,8 @@ bool fromJSON(const json::Value &value, SourceQueryParams<kind> &result,
     return false;
   switch (kind) {
   case Kind::ModuleSymbols:
-    return o.mapOptional("module", query.module);
+    return o.mapOptional("module", query.module) &&
+           o.mapOptional("names", query.names);
   case Kind::SignalSources:
     return o.mapOptional("module", query.module) &&
            o.map("signal", query.signal) &&

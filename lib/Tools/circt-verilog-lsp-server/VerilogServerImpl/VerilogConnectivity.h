@@ -106,6 +106,9 @@ struct SourceQuery {
   /// 1-based line. Covers every module of the document.
   std::string file;
   unsigned line = 0;
+  /// ModuleSymbols: the declarations to describe (see ModuleIndex::symbols);
+  /// all of them if unset.
+  std::optional<std::vector<std::string>> names;
 };
 
 /// What one module declares, drives and connects, built once and queried per
@@ -170,7 +173,12 @@ public:
   ///   { "module": name,
   ///     "ports": [{"name", "direction", "location", "sources"}],
   ///     "declarations": [{"name", "location", "sources"}] }
-  llvm::json::Value symbols(const SourceMapper &mapper) const;
+  ///
+  /// With `names`, only the declarations of those names and of the names
+  /// firtool makes from them to keep names unique or legal (`name_<n>`);
+  /// a large module has too many to send them all.
+  llvm::json::Value symbols(std::optional<llvm::ArrayRef<std::string>> names,
+                            const SourceMapper &mapper) const;
 
   /// Where `signal` is assigned (`driven`), read (`used`) or connected to a
   /// child instance (`connected`). With `instance`, `signal` is a port of

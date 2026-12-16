@@ -523,8 +523,12 @@ llvm::json::Value VerilogDocument::getSources(const SourceQuery &query) {
     if (!body)
       return nullptr;
     auto &index = getModuleIndex(*body);
-    if (query.kind == SourceQuery::Kind::ModuleSymbols)
-      return index.symbols(mapper);
+    if (query.kind == SourceQuery::Kind::ModuleSymbols) {
+      std::optional<llvm::ArrayRef<std::string>> names;
+      if (query.names)
+        names = *query.names;
+      return index.symbols(names, mapper);
+    }
     std::optional<llvm::StringRef> instance;
     if (query.instance)
       instance = *query.instance;

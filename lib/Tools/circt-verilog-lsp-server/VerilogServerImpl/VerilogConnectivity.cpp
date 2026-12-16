@@ -30,10 +30,12 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Path.h"
 
+#include <mutex>
 #include <optional>
 
 using namespace circt::lsp;
@@ -599,6 +601,40 @@ struct ModuleIndex::Impl {
 
   explicit Impl(const ast::InstanceBodySymbol &body) : body(body) {}
 
+  /// Who reads each name, and the names firtool made from it.
+  struct Readers {
+    /// Name -> the assignments whose right-hand side, left-hand index or
+    /// guards read it.
+    llvm::StringMap<llvm::SmallVector<unsigned, 2>> assignments;
+    /// Name -> the instance port connections (instance, port) that read it.
+    llvm::StringMap<llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
+        connections;
+    /// Name -> the declared names `name_<n>`.
+    llvm::StringMap<llvm::SmallVector<llvm::StringRef, 1>> renamed;
+  };
+  /// Built on first use.
+  const Readers &getReaders() const;
+  mutable std::once_flag readersOnce;
+  mutable std::unique_ptr<Readers> readers;
+
+  /// A signal of a statement or connection whose location comments name a
+  /// source line.
+  struct AtSource {
+    llvm::StringRef signal;
+    llvm::StringRef role;
+    std::optional<llvm::StringRef> instance;
+    std::string file;
+    int64_t line, column;
+  };
+  /// Source file name -> line -> what is located there; built on first use
+  /// from the location comments, which `comments` reads.
+  using AtSourceMap =
+      llvm::StringMap<llvm::DenseMap<unsigned, std::vector<AtSource>>>;
+  const AtSourceMap &getAtSource(
+      llvm::function_ref<llvm::json::Array(slang::SourceRange)> comments) const;
+  mutable std::once_flag atSourceOnce;
+  mutable std::unique_ptr<AtSourceMap> atSource;
+
   /// The right-hand side of the single, unconditional, combinational
   /// assignment that defines `name`, if that is how it is driven.
   const ast::Expression *definition(llvm::StringRef name) const {
@@ -996,7 +1032,109 @@ llvm::json::Value ModuleIndex::query(const SignalDriversQuery &query,
 // Source locations
 //===----------------------------------------------------------------------===//
 
-llvm::json::Value ModuleIndex::symbols(const SourceMapper &mapper) const {
+/// `name` without the `_<n>` firtool appends to keep names unique or legal,
+/// or empty if it has none.
+static llvm::StringRef baseName(llvm::StringRef name) {
+  auto [base, suffix] = name.rsplit('_');
+  if (base == name || base.empty() || suffix.empty() ||
+      !llvm::all_of(suffix, [](char c) { return llvm::isDigit(c); }))
+    return {};
+  return base;
+}
+
+const ModuleIndex::Impl::Readers &ModuleIndex::Impl::getReaders() const {
+  std::call_once(readersOnce, [&] {
+    readers = std::make_unique<Readers>();
+    for (auto [i, record] : llvm::enumerate(records.assignments)) {
+      NameSet reads;
+      collectSources(record, reads);
+      for (auto &guard : record.guards)
+        collectGuardNames(guard, reads);
+      for (auto name : reads)
+        if (!record.targets.contains(name))
+          readers->assignments[name].push_back(i);
+    }
+    for (auto [i, inst] : llvm::enumerate(records.instances)) {
+      for (auto [j, port] : llvm::enumerate(inst.ports)) {
+        if (!port.expr)
+          continue;
+        NameSet names;
+        collectNames(connectedExpr(*port.expr), names);
+        for (auto name : names)
+          readers->connections[name].push_back({unsigned(i), unsigned(j)});
+      }
+    }
+    for (auto name : records.declared)
+      if (auto base = baseName(name); !base.empty())
+        readers->renamed[base].push_back(name);
+  });
+  return *readers;
+}
+
+const ModuleIndex::Impl::AtSourceMap &ModuleIndex::Impl::getAtSource(
+    llvm::function_ref<llvm::json::Array(slang::SourceRange)> comments) const {
+  std::call_once(atSourceOnce, [&] {
+    atSource = std::make_unique<AtSourceMap>();
+    auto add = [&](slang::SourceRange range,
+                   llvm::function_ref<void(llvm::SmallVectorImpl<AtSource> &)>
+                       signals) {
+      // Each line a statement's comments name, once.
+      llvm::SmallVector<AtSource, 4> entries;
+      llvm::StringSet<> seen;
+      for (auto &source : comments(range)) {
+        auto *object = source.getAsObject();
+        auto file = object ? object->getString("file") : std::nullopt;
+        auto line = object ? object->getInteger("line") : std::nullopt;
+        auto column = object ? object->getInteger("column") : std::nullopt;
+        if (!file || !line || !column)
+          continue;
+        auto name = llvm::sys::path::filename(*file);
+        if (!seen.insert((name + ":" + llvm::Twine(*line)).str()).second)
+          continue;
+        entries.clear();
+        signals(entries);
+        auto &at = (*atSource)[name][unsigned(*line)];
+        for (auto &entry : entries) {
+          entry.file = file->str();
+          entry.line = *line;
+          entry.column = *column;
+          at.push_back(entry);
+        }
+      }
+    };
+    for (auto &record : records.assignments) {
+      add(record.statementRange, [&](llvm::SmallVectorImpl<AtSource> &out) {
+        for (auto target : record.targets)
+          out.push_back({target, "driven", std::nullopt, {}, 0, 0});
+        NameSet reads;
+        collectSources(record, reads);
+        for (auto name : reads)
+          out.push_back({name, "used", std::nullopt, {}, 0, 0});
+      });
+    }
+    for (auto &inst : records.instances) {
+      for (auto &port : inst.ports) {
+        if (!port.expr)
+          continue;
+        auto &expr = connectedExpr(*port.expr);
+        if (!expr.sourceRange.start().valid())
+          continue;
+        add(expr.sourceRange, [&](llvm::SmallVectorImpl<AtSource> &out) {
+          out.push_back({port.port, "driven", inst.name, {}, 0, 0});
+          NameSet names;
+          collectNames(expr, names);
+          for (auto name : names)
+            out.push_back({name, "used", std::nullopt, {}, 0, 0});
+        });
+      }
+    }
+  });
+  return *atSource;
+}
+
+llvm::json::Value
+ModuleIndex::symbols(std::optional<llvm::ArrayRef<std::string>> names,
+                     const SourceMapper &mapper) const {
   LocationConverter toLocation{mapper.location};
   auto &records = impl->records;
   llvm::json::Array ports;
@@ -1010,10 +1148,12 @@ llvm::json::Value ModuleIndex::symbols(const SourceMapper &mapper) const {
                            {"sources", mapper.comments(port.range)}});
   }
   llvm::json::Array declarations;
-  for (auto name : records.declared) {
+  llvm::StringSet<> described;
+  auto describe = [&](llvm::StringRef name) {
     auto it = records.symbols.find(name);
-    if (portNames.contains(name) || it == records.symbols.end())
-      continue;
+    if (portNames.contains(name) || it == records.symbols.end() ||
+        !described.insert(name).second)
+      return;
     auto &symbol = *it->second;
     auto range = nameRange(symbol);
     declarations.push_back(llvm::json::Object{
@@ -1021,6 +1161,18 @@ llvm::json::Value ModuleIndex::symbols(const SourceMapper &mapper) const {
         {"location", toLocation(range)},
         {"sources",
          mapper.comments(enclosingStatement(symbol.getSyntax(), range))}});
+  };
+  if (names) {
+    auto &renamed = impl->getReaders().renamed;
+    for (auto &name : *names) {
+      describe(name);
+      if (auto it = renamed.find(name); it != renamed.end())
+        for (auto other : it->second)
+          describe(other);
+    }
+  } else {
+    for (auto name : records.declared)
+      describe(name);
   }
   return llvm::json::Object{{"module", toRef(impl->body.name)},
                             {"ports", std::move(ports)},
@@ -1062,26 +1214,26 @@ ModuleIndex::signalSources(llvm::StringRef signal,
 
   if (!records.declared.contains(signal))
     return nullptr;
-  for (auto &record : records.assignments) {
-    if (record.targets.contains(signal)) {
-      add(record.range, record.statementRange, "driven");
-      continue;
-    }
-    NameSet reads;
-    collectSources(record, reads);
-    for (auto &guard : record.guards)
-      collectGuardNames(guard, reads);
-    if (reads.contains(signal))
-      add(record.range, record.statementRange, "used");
+  // In statement order: the assignments writing the signal or reading it.
+  llvm::SmallVector<std::pair<unsigned, llvm::StringRef>> statements;
+  if (auto it = impl->drivers.find(signal); it != impl->drivers.end())
+    for (auto i : it->second)
+      statements.push_back({i, "driven"});
+  auto &readers = impl->getReaders();
+  if (auto it = readers.assignments.find(signal);
+      it != readers.assignments.end())
+    for (auto i : it->second)
+      statements.push_back({i, "used"});
+  llvm::sort(statements, [](auto &a, auto &b) { return a.first < b.first; });
+  for (auto [i, role] : statements) {
+    auto &record = records.assignments[i];
+    add(record.range, record.statementRange, role);
   }
-  for (auto &inst : records.instances) {
-    for (auto &port : inst.ports) {
-      if (!port.expr)
-        continue;
-      auto &expr = connectedExpr(*port.expr);
-      NameSet names;
-      collectNames(expr, names);
-      if (names.contains(signal) && expr.sourceRange.start().valid())
+  if (auto it = readers.connections.find(signal);
+      it != readers.connections.end()) {
+    for (auto [i, j] : it->second) {
+      auto &expr = connectedExpr(*records.instances[i].ports[j].expr);
+      if (expr.sourceRange.start().valid())
         add(expr.sourceRange, expr.sourceRange, "connected");
     }
   }
@@ -1091,61 +1243,23 @@ ModuleIndex::signalSources(llvm::StringRef signal,
 void ModuleIndex::signalsAtSource(llvm::StringRef fileName, unsigned line,
                                   const SourceMapper &mapper,
                                   llvm::json::Array &out) const {
-  auto &records = impl->records;
-  llvm::StringRef module = toRef(impl->body.name);
-
-  // The first location of `range`'s comments at `line` of a file named
-  // `fileName`.
-  auto match =
-      [&](slang::SourceRange range) -> std::optional<llvm::json::Value> {
-    for (auto &source : mapper.comments(range)) {
-      auto *object = source.getAsObject();
-      auto file = object ? object->getString("file") : std::nullopt;
-      auto sourceLine = object ? object->getInteger("line") : std::nullopt;
-      if (file && sourceLine && *sourceLine == int64_t(line) &&
-          llvm::sys::path::filename(*file) == fileName)
-        return source;
-    }
-    return std::nullopt;
-  };
-  auto push = [&](llvm::StringRef signal, llvm::StringRef role,
-                  const llvm::json::Value &source,
-                  std::optional<llvm::StringRef> instance) {
-    llvm::json::Object entry{{"module", module},
-                             {"signal", signal},
-                             {"role", role},
-                             {"source", source}};
-    if (instance)
-      entry["instance"] = *instance;
-    out.push_back(std::move(entry));
-  };
-
-  for (auto &record : records.assignments) {
-    auto source = match(record.statementRange);
-    if (!source)
-      continue;
-    for (auto target : record.targets)
-      push(target, "driven", *source, std::nullopt);
-    NameSet reads;
-    collectSources(record, reads);
-    for (auto name : reads)
-      push(name, "used", *source, std::nullopt);
-  }
-  for (auto &inst : records.instances) {
-    for (auto &port : inst.ports) {
-      if (!port.expr)
-        continue;
-      auto &expr = connectedExpr(*port.expr);
-      if (!expr.sourceRange.start().valid())
-        continue;
-      auto source = match(expr.sourceRange);
-      if (!source)
-        continue;
-      push(port.port, "driven", *source, inst.name);
-      NameSet names;
-      collectNames(expr, names);
-      for (auto name : names)
-        push(name, "used", *source, std::nullopt);
-    }
+  auto &atSource = impl->getAtSource(mapper.comments);
+  auto file = atSource.find(fileName);
+  if (file == atSource.end())
+    return;
+  auto at = file->second.find(line);
+  if (at == file->second.end())
+    return;
+  for (auto &entry : at->second) {
+    llvm::json::Object object{
+        {"module", toRef(impl->body.name)},
+        {"signal", entry.signal},
+        {"role", entry.role},
+        {"source", llvm::json::Object{{"file", entry.file},
+                                      {"line", entry.line},
+                                      {"column", entry.column}}}};
+    if (entry.instance)
+      object["instance"] = *entry.instance;
+    out.push_back(std::move(object));
   }
 }
