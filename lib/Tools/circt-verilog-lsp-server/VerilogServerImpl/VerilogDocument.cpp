@@ -32,6 +32,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/syntax/AllSyntax.h"
 #include "slang/syntax/SyntaxTree.h"
 
@@ -48,6 +50,7 @@
 
 #include "../Utils/LSPUtils.h"
 #include "LSPDiagnosticClient.h"
+#include "VerilogConnectivity.h"
 #include "VerilogDocument.h"
 #include "VerilogServerContext.h"
 #include "circt/Tools/circt-verilog-lsp-server/CirctVerilogLspServerMain.h"
@@ -167,6 +170,8 @@ VerilogDocument::VerilogDocument(
     circt::lsp::Logger::error(Twine("Failed to process slang driver options!"));
     return;
   }
+  // Slang is built without thread support; see initializeProjectDriver.
+  driver.options.numThreads = 1;
 
   driver.diagEngine.setIgnoreAllWarnings(false);
 
@@ -180,8 +185,6 @@ VerilogDocument::VerilogDocument(
     // Copy dependency buffers from project driver
     copyBuffers(driver, projectDriver, canonPath);
   }
-  // Slang is built without thread support; see initializeProjectDriver.
-  driver.options.numThreads = 1;
 
   if (!driver.parseAllSources()) {
     circt::lsp::Logger::error(Twine("Failed to parse Verilog file ") +
@@ -433,4 +436,22 @@ void VerilogDocument::findReferencesOf(
     return;
   for (auto referenceRange : it->second)
     references.push_back(getLspLocation(referenceRange));
+}
+
+llvm::json::Value
+VerilogDocument::getModuleConnectivity(llvm::StringRef moduleName) {
+  if (failed(compilation))
+    return nullptr;
+  for (const auto *inst : (*compilation)->getRoot().topInstances) {
+    if (inst->body.location.buffer() != mainBufferId)
+      continue;
+    if (!moduleName.empty() &&
+        llvm::StringRef(inst->body.name.data(), inst->body.name.size()) !=
+            moduleName)
+      continue;
+    return collectModuleConnectivity(inst->body, [&](slang::SourceRange range) {
+      return getLspLocation(range);
+    });
+  }
+  return nullptr;
 }

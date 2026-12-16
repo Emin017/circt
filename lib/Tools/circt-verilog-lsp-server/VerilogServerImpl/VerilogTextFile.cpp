@@ -161,6 +161,12 @@ void VerilogTextFile::findReferencesOf(
   doc->findReferencesOf(uri, pos, references);
 }
 
+llvm::json::Value
+VerilogTextFile::getModuleConnectivity(llvm::StringRef moduleName) {
+  auto doc = getDocument();
+  return doc ? doc->getModuleConnectivity(moduleName) : nullptr;
+}
+
 std::shared_ptr<VerilogDocument> VerilogTextFile::getDocument() {
   std::scoped_lock<std::shared_mutex> lk(docMutex);
   return document;

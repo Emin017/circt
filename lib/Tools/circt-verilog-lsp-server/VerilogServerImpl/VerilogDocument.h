@@ -26,6 +26,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/LSP/Protocol.h"
 
 #include "VerilogIndex.h"
@@ -68,6 +69,15 @@ public:
   void findReferencesOf(const llvm::lsp::URIForFile &uri,
                         const llvm::lsp::Position &pos,
                         std::vector<llvm::lsp::Location> &references);
+
+  //===--------------------------------------------------------------------===//
+  // Connectivity
+  //===--------------------------------------------------------------------===//
+
+  /// Describe the connectivity of module `moduleName` defined in this
+  /// document (see collectModuleConnectivity), or of its first module when
+  /// `moduleName` is empty. Returns null if there is no such module.
+  llvm::json::Value getModuleConnectivity(llvm::StringRef moduleName);
 
   std::optional<uint32_t> lspPositionToOffset(const llvm::lsp::Position &pos);
   const char *getPointerFor(const llvm::lsp::Position &pos);

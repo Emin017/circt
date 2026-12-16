@@ -1,0 +1,138 @@
+// RUN: cd %S/include/project && circt-verilog-lsp-server -lit-test -C %S/include/project/filelist.f < %s | FileCheck %s
+// REQUIRES: slang
+// Avoid Slang-internal valgrind errors about 'Conditional jump or move depends on uninitialised value(s)'.
+// UNSUPPORTED: valgrind
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"verilog","capabilities":{},"trace":"off"}}
+// CHECK: "experimental": {
+// CHECK-NEXT:  "moduleConnectivityProvider": true
+// -----
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri":"test:///top.sv",
+  "languageId":"verilog",
+  "version":1,
+  "text":"module top(input logic clk, input logic rst, input logic en, input logic [1:0] d, output logic q);\n  logic [1:0] r;\n  wire [1:0] sum = d + r;\n  logic w;\n  always_ff @(posedge clk) begin\n    automatic logic t = sum[0] & en;\n    if (rst)\n      r <= 2'h0;\n    else if (en)\n      r <= {t, sum[1]};\n  end\n  initial r = 2'h3;\n  A a(.i(r[0]), .o(w));\n  assign q = w;\nendmodule\n"
+}}}
+// -----
+{"jsonrpc":"2.0","id":1,"method":"circt/moduleConnectivity","params":{
+  "textDocument":{"uri":"test:///top.sv"},
+  "module":"top"
+}}
+// Module `top` reads and writes signals through a net initializer, an
+// automatic temporary, a register under if/else-if, an instance with an input
+// and an output port, and a continuous assignment. The `initial` block is
+// left out.
+// CHECK-LABEL: "id": 1,
+// CHECK:       "declared": [
+// CHECK-NEXT:    "clk",
+// CHECK-NEXT:    "rst",
+// CHECK-NEXT:    "en",
+// CHECK-NEXT:    "d",
+// CHECK-NEXT:    "q",
+// CHECK-NEXT:    "r",
+// CHECK-NEXT:    "sum",
+// CHECK-NEXT:    "w",
+// CHECK-NEXT:    "t"
+// CHECK-NEXT:  ],
+// CHECK:       "instances": [
+// CHECK:         "module": "A",
+// CHECK-NEXT:    "name": "a",
+// CHECK:           "direction": "input",
+// CHECK:           "port": "i",
+// CHECK-NEXT:      "signals": [
+// CHECK-NEXT:        "r"
+// CHECK-NEXT:      ]
+// CHECK:           "direction": "output",
+// The connection `.o(w)` on line 12, column 19 (0-based).
+// CHECK-NEXT:      "location": {
+// CHECK-NEXT:        "range": {
+// CHECK-NEXT:          "end": {
+// CHECK-NEXT:            "character": 20,
+// CHECK-NEXT:            "line": 12
+// CHECK-NEXT:          },
+// CHECK-NEXT:          "start": {
+// CHECK-NEXT:            "character": 19,
+// CHECK-NEXT:            "line": 12
+// CHECK:           "port": "o",
+// CHECK-NEXT:      "signals": [
+// CHECK-NEXT:        "w"
+// CHECK-NEXT:      ]
+// CHECK:       "module": "top",
+// CHECK:       "ports": [
+// CHECK:         "direction": "input",
+// CHECK-NEXT:    "name": "clk"
+// CHECK:         "direction": "output",
+// CHECK-NEXT:    "name": "q"
+// CHECK:       "statements": [
+// CHECK:         "conditions": [],
+// CHECK-NEXT:    "lhs": [
+// CHECK-NEXT:      "sum"
+// CHECK:         "procedural": false,
+// CHECK-NEXT:    "rhs": [
+// CHECK-NEXT:      "d",
+// CHECK-NEXT:      "r"
+// CHECK:         "conditions": [],
+// CHECK-NEXT:    "lhs": [
+// CHECK-NEXT:      "t"
+// CHECK:         "procedural": true,
+// CHECK-NEXT:    "rhs": [
+// CHECK-NEXT:      "sum",
+// CHECK-NEXT:      "en"
+// CHECK:         "conditions": [
+// CHECK-NEXT:      "rst"
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "lhs": [
+// CHECK-NEXT:      "r"
+// CHECK:         "procedural": true,
+// CHECK-NEXT:    "rhs": []
+// CHECK:         "conditions": [
+// CHECK-NEXT:      "rst",
+// CHECK-NEXT:      "en"
+// CHECK-NEXT:    ],
+// CHECK-NEXT:    "lhs": [
+// CHECK-NEXT:      "r"
+// CHECK:         "procedural": true,
+// CHECK-NEXT:    "rhs": [
+// CHECK-NEXT:      "t",
+// CHECK-NEXT:      "sum"
+// CHECK:         "conditions": [],
+// CHECK-NEXT:    "lhs": [
+// CHECK-NEXT:      "q"
+// CHECK:         "procedural": false,
+// CHECK-NEXT:    "rhs": [
+// CHECK-NEXT:      "w"
+// CHECK-NOT:     "lhs"
+// CHECK:       ]
+// -----
+{"jsonrpc":"2.0","id":2,"method":"circt/moduleConnectivity","params":{
+  "textDocument":{"uri":"test:///top.sv"},
+  "module":"nope"
+}}
+// An unknown module yields null.
+// CHECK-LABEL: "id": 2,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": null
+// -----
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+  "uri":"test:///mem.sv",
+  "languageId":"verilog",
+  "version":1,
+  "text":"module mem(input logic clk, input logic a, input logic v);\n  logic m [0:1];\n  always_ff @(posedge clk) m[a] <= v;\nendmodule\n"
+}}}
+// -----
+{"jsonrpc":"2.0","id":4,"method":"circt/moduleConnectivity","params":{
+  "textDocument":{"uri":"test:///mem.sv"},
+  "module":"mem"
+}}
+// The index of the written element is read.
+// CHECK-LABEL: "id": 4,
+// CHECK:       "statements": [
+// CHECK:         "lhs": [
+// CHECK-NEXT:      "m"
+// CHECK:         "rhs": [
+// CHECK-NEXT:      "v",
+// CHECK-NEXT:      "a"
+// CHECK-NEXT:    ]
+// -----
+{"jsonrpc":"2.0","id":3,"method":"shutdown"}
+// -----
+{"jsonrpc":"2.0","method":"exit"}

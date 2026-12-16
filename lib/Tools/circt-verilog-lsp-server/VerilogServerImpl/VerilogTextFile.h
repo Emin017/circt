@@ -23,6 +23,7 @@
 #ifndef LIB_CIRCT_TOOLS_CIRCT_VERILOG_LSP_SERVER_VERILOGTEXTFILE_H_
 #define LIB_CIRCT_TOOLS_CIRCT_VERILOG_LSP_SERVER_VERILOGTEXTFILE_H_
 
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/LSP/Protocol.h"
 
 #include "VerilogDocument.h"
@@ -66,6 +67,10 @@ public:
   void findReferencesOf(const llvm::lsp::URIForFile &uri,
                         llvm::lsp::Position pos,
                         std::vector<llvm::lsp::Location> &references);
+
+  /// Describe the connectivity of a module defined in this file.
+  /// Thread-safe; acquires docMutex.
+  llvm::json::Value getModuleConnectivity(llvm::StringRef moduleName);
 
   /// Return document for read access.
   /// Thread-safe; acquires docMutex.

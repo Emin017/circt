@@ -29,6 +29,21 @@ using namespace llvm::lsp;
 
 namespace {
 
+/// Parameters of the `circt/moduleConnectivity` request.
+struct ModuleConnectivityParams {
+  /// The document defining the module.
+  TextDocumentIdentifier textDocument;
+  /// The module to describe; the document's first module if empty.
+  std::string module;
+};
+
+bool fromJSON(const json::Value &value, ModuleConnectivityParams &result,
+              json::Path path) {
+  json::ObjectMapper o(value, path);
+  return o && o.map("textDocument", result.textDocument) &&
+         o.mapOptional("module", result.module);
+}
+
 struct LSPServer {
 
   LSPServer(const circt::lsp::LSPServerOptions &options,
@@ -61,6 +76,13 @@ struct LSPServer {
                         Callback<std::vector<Location>> reply);
   void onReference(const ReferenceParams &params,
                    Callback<std::vector<Location>> reply);
+
+  //===--------------------------------------------------------------------===//
+  // Connectivity
+  //===--------------------------------------------------------------------===//
+
+  void onModuleConnectivity(const ModuleConnectivityParams &params,
+                            Callback<json::Value> reply);
 
   //===--------------------------------------------------------------------===//
   // Fields
@@ -117,6 +139,7 @@ void LSPServer::onInitialize(const InitializeParams &params,
       },
       {"definitionProvider", true},
       {"referencesProvider", true},
+      {"experimental", json::Object{{"moduleConnectivityProvider", true}}},
   };
 
   json::Object result{
@@ -194,6 +217,15 @@ void LSPServer::onReference(const ReferenceParams &params,
 }
 
 //===----------------------------------------------------------------------===//
+// Connectivity
+//===----------------------------------------------------------------------===//
+
+void LSPServer::onModuleConnectivity(const ModuleConnectivityParams &params,
+                                     Callback<json::Value> reply) {
+  reply(server.getModuleConnectivity(params.textDocument.uri, params.module));
+}
+
+//===----------------------------------------------------------------------===//
 // Entry Point
 //===----------------------------------------------------------------------===//
 
@@ -228,6 +260,10 @@ circt::lsp::runVerilogLSPServer(const circt::lsp::LSPServerOptions &options,
                         &LSPServer::onGoToDefinition);
   messageHandler.method("textDocument/references", &lspServer,
                         &LSPServer::onReference);
+
+  // Connectivity
+  messageHandler.method("circt/moduleConnectivity", &lspServer,
+                        &LSPServer::onModuleConnectivity);
 
   // Run the main loop of the transport.
   if (Error error = transport.run(messageHandler)) {

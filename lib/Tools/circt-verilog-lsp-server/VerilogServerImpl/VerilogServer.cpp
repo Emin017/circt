@@ -105,3 +105,12 @@ void circt::lsp::VerilogServer::findReferencesOf(
   if (fileIt != impl->files.end())
     fileIt->second->findReferencesOf(uri, pos, references);
 }
+
+llvm::json::Value
+circt::lsp::VerilogServer::getModuleConnectivity(const URIForFile &uri,
+                                                 llvm::StringRef moduleName) {
+  auto fileIt = impl->files.find(uri.file());
+  if (fileIt == impl->files.end())
+    return nullptr;
+  return fileIt->second->getModuleConnectivity(moduleName);
+}

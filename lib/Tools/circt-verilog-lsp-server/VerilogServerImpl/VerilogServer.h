@@ -19,6 +19,7 @@
 #define LIB_CIRCT_TOOLS_CIRCT_VERILOG_LSP_SERVER_VERILOGSERVER_H_
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/LSP/Protocol.h"
 
 #include <memory>
@@ -74,6 +75,11 @@ public:
   /// Find all references of the object pointed at by the given position.
   void findReferencesOf(const URIForFile &uri, const llvm::lsp::Position &pos,
                         std::vector<llvm::lsp::Location> &references);
+
+  /// Describe the connectivity of module `moduleName` defined in the given
+  /// document. Returns null if the document or module is unknown.
+  llvm::json::Value getModuleConnectivity(const URIForFile &uri,
+                                          llvm::StringRef moduleName);
 
 private:
   struct Impl;
