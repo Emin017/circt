@@ -34,6 +34,7 @@ set(CIRCT_TEST_DEPENDS
   circt-as
   circt-bmc
   circt-dis
+  circt-firrtl-lsp-server
   circt-lec
   circt-opt
   circt-synth

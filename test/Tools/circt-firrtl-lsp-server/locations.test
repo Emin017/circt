@@ -1,0 +1,132 @@
+// RUN: circt-firrtl-lsp-server -lit-test --fir %S/Inputs/design.fir < %s | FileCheck %s
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"firrtl","capabilities":{},"trace":"off"}}
+// CHECK-LABEL: "id": 0,
+// CHECK:         "firrtlLocationsProvider": true,
+// CHECK-NEXT:    "firrtlModules": 2
+// -----
+{"jsonrpc":"2.0","id":1,"method":"circt/firrtlLocations","params":{"module":"Top","signal":"a","instance":"c"}}
+// A plain connection to a child's port: the line firtool drops.
+// CHECK-LABEL: "id": 1,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 9,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 15,
+// CHECK-NEXT:      "role": "driven"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":2,"method":"circt/firrtlLocations","params":{"module":"Top","signal":"io_data_0"}}
+// Read through the compiler temporary `_T` by `xor`.
+// CHECK-LABEL: "id": 2,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 20,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 16,
+// CHECK-NEXT:      "role": "used"
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 18,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 17,
+// CHECK-NEXT:      "role": "used"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":3,"method":"circt/firrtlLocations","params":{"module":"Top","signal":"xor_0"}}
+// `xor_0`, the Verilog name of the renamed `xor`.
+// CHECK-LABEL: "id": 3,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 18,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 17,
+// CHECK-NEXT:      "role": "driven"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":4,"method":"circt/firrtlLocations","params":{"module":"Top","signal":"io_idx"}}
+// A dynamic index is read; a compound locator gives two locations.
+// CHECK-LABEL: "id": 4,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 7,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 20,
+// CHECK-NEXT:      "role": "used"
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 4,
+// CHECK-NEXT:      "file": "src/Other.scala",
+// CHECK-NEXT:      "line": 3,
+// CHECK-NEXT:      "role": "used"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":5,"method":"circt/firrtlLocations","params":{"module":"Top","signal":"out"}}
+// `invalidate out` is not a driver.
+// CHECK-LABEL: "id": 5,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "column": 10,
+// CHECK-NEXT:      "file": "src/Top.scala",
+// CHECK-NEXT:      "line": 22,
+// CHECK-NEXT:      "role": "driven"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":6,"method":"circt/firrtlSignalsAt","params":{"file":"/home/me/proj/src/Top.scala","line":15}}
+// The signals at a line, matched on the longest common path suffix.
+// CHECK-LABEL: "id": 6,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "instance": "c",
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "driven",
+// CHECK-NEXT:      "signal": "a"
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "used",
+// CHECK-NEXT:      "signal": "io_sel"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":7,"method":"circt/firrtlSignalsAt","params":{"file":"Other.scala","line":3}}
+// Past a dynamic index, the reference stands for the aggregate.
+// CHECK-LABEL: "id": 7,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "driven",
+// CHECK-NEXT:      "signal": "r"
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "used",
+// CHECK-NEXT:      "signal": "io_data"
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "used",
+// CHECK-NEXT:      "signal": "io_idx"
+// CHECK-NEXT:    }
+// CHECK-NEXT:  ]
+// -----
+{"jsonrpc":"2.0","id":8,"method":"circt/firrtlLocations","params":{"module":"Nope","signal":"x"}}
+// An unknown module.
+// CHECK-LABEL: "id": 8,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": []
+// -----
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+// -----
+{"jsonrpc":"2.0","method":"exit"}
