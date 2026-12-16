@@ -170,21 +170,18 @@ VerilogDocument::VerilogDocument(
     circt::lsp::Logger::error(Twine("Failed to process slang driver options!"));
     return;
   }
-  // Slang is built without thread support; see initializeProjectDriver.
-  driver.options.numThreads = 1;
-
   driver.diagEngine.setIgnoreAllWarnings(false);
 
   // Import dependencies from projectDriver if it exists.
   if (projectDriver) {
     // Copy options from project driver
     driver.options = projectDriver->options;
-    driver.options.numThreads = 1;
     // Set top modules according to main buffer
     setTopModules(driver);
     // Copy dependency buffers from project driver
     copyBuffers(driver, projectDriver, canonPath);
   }
+  context.configureThreads(driver);
 
   if (!driver.parseAllSources()) {
     circt::lsp::Logger::error(Twine("Failed to parse Verilog file ") +
