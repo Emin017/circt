@@ -98,6 +98,52 @@ bool fromJSON(const json::Value &value, SignalDriversParams &result,
   return true;
 }
 
+/// Parameters of the `circt/moduleSymbols`, `circt/signalSources` and
+/// `circt/signalsAtSource` requests.
+template <circt::lsp::SourceQuery::Kind kind>
+struct SourceQueryParams {
+  TextDocumentIdentifier textDocument;
+  circt::lsp::SourceQuery query;
+};
+
+template <circt::lsp::SourceQuery::Kind kind>
+bool fromJSON(const json::Value &value, SourceQueryParams<kind> &result,
+              json::Path path) {
+  using Kind = circt::lsp::SourceQuery::Kind;
+  json::ObjectMapper o(value, path);
+  auto &query = result.query;
+  query.kind = kind;
+  if (!o || !o.map("textDocument", result.textDocument))
+    return false;
+  switch (kind) {
+  case Kind::ModuleSymbols:
+    return o.mapOptional("module", query.module);
+  case Kind::SignalSources:
+    return o.mapOptional("module", query.module) &&
+           o.map("signal", query.signal) &&
+           o.mapOptional("instance", query.instance);
+  case Kind::SignalsAtSource: {
+    int64_t line = 0;
+    if (!o.map("file", query.file) || !o.map("line", line))
+      return false;
+    if (line < 1) {
+      path.field("line").report("expected a 1-based line");
+      return false;
+    }
+    query.line = unsigned(line);
+    return true;
+  }
+  }
+  return false;
+}
+
+using ModuleSymbolsParams =
+    SourceQueryParams<circt::lsp::SourceQuery::Kind::ModuleSymbols>;
+using SignalSourcesParams =
+    SourceQueryParams<circt::lsp::SourceQuery::Kind::SignalSources>;
+using SignalsAtSourceParams =
+    SourceQueryParams<circt::lsp::SourceQuery::Kind::SignalsAtSource>;
+
 struct LSPServer {
 
   LSPServer(const circt::lsp::LSPServerOptions &options,
@@ -139,6 +185,9 @@ struct LSPServer {
                             Callback<json::Value> reply);
   void onSignalDrivers(const SignalDriversParams &params,
                        Callback<json::Value> reply);
+  template <circt::lsp::SourceQuery::Kind kind>
+  void onSourceQuery(const SourceQueryParams<kind> &params,
+                     Callback<json::Value> reply);
 
   //===--------------------------------------------------------------------===//
   // Fields
@@ -196,7 +245,8 @@ void LSPServer::onInitialize(const InitializeParams &params,
       {"definitionProvider", true},
       {"referencesProvider", true},
       {"experimental", json::Object{{"moduleConnectivityProvider", true},
-                                    {"signalDriversProvider", true}}},
+                                    {"signalDriversProvider", true},
+                                    {"sourceLocationsProvider", true}}},
   };
 
   json::Object result{
@@ -288,6 +338,12 @@ void LSPServer::onSignalDrivers(const SignalDriversParams &params,
                                 params.query));
 }
 
+template <circt::lsp::SourceQuery::Kind kind>
+void LSPServer::onSourceQuery(const SourceQueryParams<kind> &params,
+                              Callback<json::Value> reply) {
+  reply(server.getSources(params.textDocument.uri, params.query));
+}
+
 //===----------------------------------------------------------------------===//
 // Entry Point
 //===----------------------------------------------------------------------===//
@@ -329,6 +385,15 @@ circt::lsp::runVerilogLSPServer(const circt::lsp::LSPServerOptions &options,
                         &LSPServer::onModuleConnectivity);
   messageHandler.method("circt/signalDrivers", &lspServer,
                         &LSPServer::onSignalDrivers);
+  messageHandler.method(
+      "circt/moduleSymbols", &lspServer,
+      &LSPServer::onSourceQuery<circt::lsp::SourceQuery::Kind::ModuleSymbols>);
+  messageHandler.method(
+      "circt/signalSources", &lspServer,
+      &LSPServer::onSourceQuery<circt::lsp::SourceQuery::Kind::SignalSources>);
+  messageHandler.method("circt/signalsAtSource", &lspServer,
+                        &LSPServer::onSourceQuery<
+                            circt::lsp::SourceQuery::Kind::SignalsAtSource>);
 
   // Run the main loop of the transport.
   if (Error error = transport.run(messageHandler)) {

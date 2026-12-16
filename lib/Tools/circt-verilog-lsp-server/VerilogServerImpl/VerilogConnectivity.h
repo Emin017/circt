@@ -11,10 +11,11 @@
 // are connected. Clients combine this per-module information into driver and
 // load queries across the hierarchy.
 //
-// ModuleDriverIndex answers the narrower question of what drives one signal,
-// with enough structure (expression trees, conditions, clocks) for a client
-// holding signal values, such as a waveform viewer, to tell which driver is
-// active.
+// ModuleIndex answers narrower questions about one module: what drives a
+// signal, with enough structure (conditions, clocks) for a client holding
+// signal values, such as a waveform viewer, to tell which driver is active;
+// and which source locations the generator's location comments give for its
+// declarations and statements, in either direction.
 //
 //===----------------------------------------------------------------------===//
 
@@ -42,6 +43,15 @@ class InstanceBodySymbol;
 
 namespace circt {
 namespace lsp {
+
+/// How to describe source ranges of a module's document.
+struct SourceMapper {
+  /// The LSP location of a range.
+  llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> location;
+  /// The source locations in the location comments on the lines of a range
+  /// (see LocationComments.h), as [{"file", "line", "column"}].
+  llvm::function_ref<llvm::json::Array(slang::SourceRange)> comments;
+};
 
 /// Describe the connectivity of `body` as JSON:
 ///
@@ -80,22 +90,45 @@ struct SignalDriversQuery {
   std::optional<llvm::StringMap<std::string>> values;
 };
 
-/// What drives each signal of one module, built once and queried per signal.
-/// The index refers into the module's AST and must not outlive it.
+/// A source location query on a document: `circt/moduleSymbols`,
+/// `circt/signalSources` or `circt/signalsAtSource` (see ModuleIndex).
+struct SourceQuery {
+  enum class Kind { ModuleSymbols, SignalSources, SignalsAtSource };
+  Kind kind = Kind::ModuleSymbols;
+  /// ModuleSymbols, SignalSources: the module; the document's first module
+  /// if empty.
+  std::string module;
+  /// SignalSources: the signal, or with `instance`, the port of that child
+  /// instance.
+  std::string signal;
+  std::optional<std::string> instance;
+  /// SignalsAtSource: the source file (only its name is compared) and its
+  /// 1-based line. Covers every module of the document.
+  std::string file;
+  unsigned line = 0;
+};
+
+/// What one module declares, drives and connects, built once and queried per
+/// signal or source line. The index refers into the module's AST and must not
+/// outlive it.
 ///
-/// A query on a signal yields
+/// In the replies below, `sources` lists the source locations of an item's
+/// location comments, as [{"file", "line", "column"}].
+///
+/// A `circt/signalDrivers` query on a signal yields
 ///
 ///   { "signal": {"name", "direction"?},
 ///     "drivers": [{"lhs": [name], "procedural": bool, "location": Location,
-///                  "clock"?: [{"signal", "edge"}]}],
-///     "childOutput"?: {"instance", "module", "port", "location"?},
+///                  "sources", "clock"?: [{"signal", "edge"}]}],
+///     "childOutput"?: {"instance", "module", "port", "location"?,
+///                      "sources"?},
 ///     "needs": [name], "childPorts": {name: {"instance", "port"}},
 ///     "evaluation"?: Evaluation }
 ///
 /// and a query on an instance port yields
 ///
 ///   { "connection": {"instance", "module", "port", "direction",
-///                    "location"?, "signal"?},
+///                    "location"?, "sources"?, "signal"?},
 ///     "needs": [name], "childPorts": {...}, "evaluation"?: Evaluation }
 ///
 /// or null when the signal or port does not exist. `clock` lists the edges
@@ -123,15 +156,46 @@ struct SignalDriversQuery {
 /// the `?:` conditions select, with its name when it is a plain one;
 /// `undecided` holds the values of a `?:` condition that is unknown. With no
 /// active driver, `decisions` holds the values of all the conditions.
-class ModuleDriverIndex {
+class ModuleIndex {
 public:
-  explicit ModuleDriverIndex(const slang::ast::InstanceBodySymbol &body);
-  ~ModuleDriverIndex();
+  explicit ModuleIndex(const slang::ast::InstanceBodySymbol &body);
+  ~ModuleIndex();
 
-  llvm::json::Value
-  query(const SignalDriversQuery &query,
-        llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> toLocation)
-      const;
+  /// A `circt/signalDrivers` query, as described above.
+  llvm::json::Value query(const SignalDriversQuery &query,
+                          const SourceMapper &mapper) const;
+
+  /// The module's ports and other declarations:
+  ///
+  ///   { "module": name,
+  ///     "ports": [{"name", "direction", "location", "sources"}],
+  ///     "declarations": [{"name", "location", "sources"}] }
+  llvm::json::Value symbols(const SourceMapper &mapper) const;
+
+  /// Where `signal` is assigned (`driven`), read (`used`) or connected to a
+  /// child instance (`connected`). With `instance`, `signal` is a port of
+  /// that child instance, and the answer is its connection here.
+  ///
+  ///   { "uses": [{"location", "role", "sources"}] }
+  ///
+  /// or null when the signal or instance does not exist.
+  llvm::json::Value signalSources(llvm::StringRef signal,
+                                  std::optional<llvm::StringRef> instance,
+                                  const SourceMapper &mapper) const;
+
+  /// Appends to `out` the signals that the statements and instance port
+  /// connections whose location comments name `line` of a file named
+  /// `fileName` (compared by file name, without directories) assign or
+  /// read:
+  ///
+  ///   {"module", "instance"?, "signal", "role", "source"}
+  ///
+  /// `role` is `driven` for the target of a statement or the port of a
+  /// connection, `used` for what they read; `source` is the matching
+  /// location, for the client to compare the full path.
+  void signalsAtSource(llvm::StringRef fileName, unsigned line,
+                       const SourceMapper &mapper,
+                       llvm::json::Array &out) const;
 
   /// Implementation detail.
   struct Impl;

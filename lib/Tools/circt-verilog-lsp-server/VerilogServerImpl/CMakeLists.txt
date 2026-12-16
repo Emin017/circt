@@ -6,6 +6,7 @@ add_circt_library(CIRCTVerilogLspServerImpl
   VerilogTextFile.cpp
   VerilogDocument.cpp
   VerilogIndex.cpp
+  LocationComments.cpp
   VerilogConnectivity.cpp
   LSPDiagnosticClient.cpp
 

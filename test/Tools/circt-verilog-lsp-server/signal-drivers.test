@@ -237,7 +237,8 @@
 // CHECK-NEXT:    "instance": "c",
 // CHECK-NEXT:    "location": {
 // CHECK:         "module": "child",
-// CHECK-NEXT:    "port": "i"
+// CHECK-NEXT:    "port": "i",
+// CHECK-NEXT:    "sources": []
 // CHECK-NEXT:  },
 // CHECK-NEXT:  "evaluation": {
 // CHECK-NEXT:    "decisions": [],

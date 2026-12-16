@@ -77,6 +77,10 @@ public:
   llvm::json::Value getSignalDrivers(llvm::StringRef moduleName,
                                      const SignalDriversQuery &query);
 
+  /// Answer a source location query on this file (see SourceQuery).
+  /// Thread-safe; acquires docMutex.
+  llvm::json::Value getSources(const SourceQuery &query);
+
   /// Return document for read access.
   /// Thread-safe; acquires docMutex.
   std::shared_ptr<VerilogDocument> getDocument();

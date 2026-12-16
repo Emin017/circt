@@ -1,0 +1,154 @@
+// RUN: circt-verilog-lsp-server -lit-test --source-location-include-dir=%S < %s | FileCheck %s
+// REQUIRES: slang
+// Avoid Slang-internal valgrind errors about 'Conditional jump or move depends on uninitialised value(s)'.
+// UNSUPPORTED: valgrind
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"verilog","capabilities":{},"trace":"off"}}
+// -----
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"test:///top.sv","languageId":"verilog","version":1,"text":"module Child(input logic a, output logic y);\n  assign y = a;\nendmodule\nmodule Top(\n  input  logic       clk,\t// src/Top.scala:3:7\n  input  logic       sel,\t// src/Top.scala:4:7\n  input  logic [3:0] d,\t// @[src/Top.scala:5:7]\n  output logic [3:0] q\t// src/Top.scala:6:7\n);\n  logic [3:0] r;\t// src/Top.scala:10:15\n  wire  [3:0] m =\n    sel ? d : r;\t// src/Top.scala:11:{9,20}, :12:3\n  wire        c_y;\n  always_ff @(posedge clk) begin\n    if (sel)\t// src/Top.scala:13:5\n      r <= m;\t// src/Top.scala:14:7\n    else\n      r <= 4'h0;\t// src/Top.scala:16:7\n  end\n  Child c (\t// src/Top.scala:20:21\n    .a (m[0]),\t// src/Top.scala:21:5\n    .y (c_y)\n  );\n  assign q = r;\t// \"not // a location\", src/Top.scala:22:5, include/test.mlir:2:5\nendmodule"}}}
+// -----
+{"jsonrpc":"2.0","id":1,"method":"circt/moduleSymbols","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top"}}
+// Ports and declarations, with the locations in both comment styles, several
+// columns on one line, and the continuation line of a declaration.
+// CHECK-LABEL: "id": 1,
+// CHECK:         "name": "r",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 15,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 10
+// CHECK:         "name": "m",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 9,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 11
+// CHECK-NEXT:      },
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 20,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 11
+// CHECK-NEXT:      },
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 3,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 12
+// CHECK:         "name": "c_y",
+// CHECK-NEXT:    "sources": []
+// CHECK:       "module": "Top",
+// CHECK:         "direction": "input",
+// CHECK:         "name": "clk",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 3
+// CHECK:         "name": "d",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 5
+// -----
+{"jsonrpc":"2.0","id":2,"method":"circt/signalSources","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top","signal":"r"}}
+// Where `r` is read (by `m`'s initializer and `assign q`) and assigned. The
+// quoted `//` in the last comment is not a location.
+// CHECK-LABEL: "id": 2,
+// CHECK:         "role": "used",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 9,
+// CHECK:         "role": "driven",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 14
+// CHECK:         "role": "driven",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 16
+// CHECK:         "role": "used",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 5,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 22
+// CHECK-NEXT:      },
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 5,
+// CHECK-NEXT:        "file": "include/test.mlir",
+// CHECK-NEXT:        "line": 2
+// CHECK-NEXT:      }
+// CHECK-NEXT:    ]
+// -----
+{"jsonrpc":"2.0","id":3,"method":"circt/signalSources","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top","signal":"a","instance":"c"}}
+// The connection of port `a` of instance `c`.
+// CHECK-LABEL: "id": 3,
+// CHECK:         "role": "connected",
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 5,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 21
+// -----
+{"jsonrpc":"2.0","id":4,"method":"circt/signalsAtSource","params":{"textDocument":{"uri":"test:///top.sv"},"file":"/home/me/project/src/Top.scala","line":21}}
+// What line 21 of Top.scala connects, matched by file name only.
+// CHECK-LABEL: "id": 4,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": [
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "instance": "c",
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "driven",
+// CHECK-NEXT:      "signal": "a",
+// CHECK-NEXT:      "source": {
+// CHECK-NEXT:        "column": 5,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 21
+// CHECK-NEXT:      }
+// CHECK-NEXT:    },
+// CHECK-NEXT:    {
+// CHECK-NEXT:      "module": "Top",
+// CHECK-NEXT:      "role": "used",
+// CHECK-NEXT:      "signal": "m",
+// -----
+{"jsonrpc":"2.0","id":5,"method":"circt/signalsAtSource","params":{"textDocument":{"uri":"test:///top.sv"},"file":"Other.scala","line":21}}
+// Another file with the same line.
+// CHECK-LABEL: "id": 5,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": []
+// -----
+{"jsonrpc":"2.0","id":6,"method":"circt/signalDrivers","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top","signal":"r"}}
+// Show driver replies carry the statements' locations.
+// CHECK-LABEL: "id": 6,
+// CHECK:         "procedural": true,
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 14
+// CHECK:         "procedural": true,
+// CHECK-NEXT:    "sources": [
+// CHECK-NEXT:      {
+// CHECK-NEXT:        "column": 7,
+// CHECK-NEXT:        "file": "src/Top.scala",
+// CHECK-NEXT:        "line": 16
+// -----
+{"jsonrpc":"2.0","id":7,"method":"circt/signalSources","params":{"textDocument":{"uri":"test:///top.sv"},"module":"Top","signal":"nope"}}
+// An unknown signal.
+// CHECK-LABEL: "id": 7,
+// CHECK-NEXT:  "jsonrpc": "2.0",
+// CHECK-NEXT:  "result": null
+// -----
+{"jsonrpc":"2.0","id":8,"method":"textDocument/definition","params":{"textDocument":{"uri":"test:///top.sv"},"position":{"line":23,"character":60}}}
+// Go to the location named by a comment in the default style.
+// CHECK-LABEL: "id": 8,
+// CHECK:             "character": 4,
+// CHECK-NEXT:        "line": 1
+// CHECK:         "uri": "file://{{.*}}include/test.mlir"
+// -----
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+// -----
+{"jsonrpc":"2.0","method":"exit"}

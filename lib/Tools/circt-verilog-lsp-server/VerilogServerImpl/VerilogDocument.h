@@ -83,11 +83,15 @@ public:
   llvm::json::Value getModuleConnectivity(llvm::StringRef moduleName);
 
   /// Describe what drives a signal of module `moduleName` (see
-  /// ModuleDriverIndex), or of the document's first module when `moduleName`
-  /// is empty. Returns null if there is no such module, signal or port.
+  /// ModuleIndex), or of the document's first module when `moduleName` is
+  /// empty. Returns null if there is no such module, signal or port.
   /// Thread-safe.
   llvm::json::Value getSignalDrivers(llvm::StringRef moduleName,
                                      const SignalDriversQuery &query);
+
+  /// Answer a source location query (see SourceQuery). Returns null if there
+  /// is no such module or signal. Thread-safe.
+  llvm::json::Value getSources(const SourceQuery &query);
 
   std::optional<uint32_t> lspPositionToOffset(const llvm::lsp::Position &pos);
   const char *getPointerFor(const llvm::lsp::Position &pos);
@@ -100,9 +104,17 @@ private:
   /// first module when `moduleName` is empty.
   const slang::ast::InstanceBodySymbol *findModule(llvm::StringRef moduleName);
 
-  /// Driver indices of this document's modules, built on first use.
-  std::mutex driverIndexMutex;
-  llvm::StringMap<std::unique_ptr<ModuleDriverIndex>> driverIndices;
+  /// The index of a module of this document, built on first use.
+  /// Thread-safe.
+  const ModuleIndex &getModuleIndex(const slang::ast::InstanceBodySymbol &body);
+
+  /// The source locations in the location comments on the lines of `range`
+  /// (see SourceMapper::comments).
+  llvm::json::Array getLocationComments(slang::SourceRange range) const;
+
+  /// Indices of this document's modules, built on first use.
+  std::mutex moduleIndexMutex;
+  llvm::StringMap<std::unique_ptr<ModuleIndex>> moduleIndices;
 
   VerilogServerContext &globalContext;
 

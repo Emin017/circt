@@ -50,6 +50,7 @@
 
 #include "../Utils/LSPUtils.h"
 #include "LSPDiagnosticClient.h"
+#include "LocationComments.h"
 #include "VerilogConnectivity.h"
 #include "VerilogDocument.h"
 #include "VerilogServerContext.h"
@@ -460,21 +461,84 @@ VerilogDocument::getModuleConnectivity(llvm::StringRef moduleName) {
       *body, [&](slang::SourceRange range) { return getLspLocation(range); });
 }
 
+const ModuleIndex &
+VerilogDocument::getModuleIndex(const slang::ast::InstanceBodySymbol &body) {
+  std::lock_guard<std::mutex> lock(moduleIndexMutex);
+  auto &entry =
+      moduleIndices[llvm::StringRef(body.name.data(), body.name.size())];
+  if (!entry)
+    entry = std::make_unique<ModuleIndex>(body);
+  return *entry;
+}
+
+llvm::json::Array
+VerilogDocument::getLocationComments(slang::SourceRange range) const {
+  llvm::json::Array out;
+  auto start = range.start();
+  if (!start.valid() ||
+      start.buffer() == slang::SourceLocation::NoLocation.buffer())
+    return out;
+  llvm::StringRef text(getSlangSourceManager().getSourceText(start.buffer()));
+  if (start.offset() > text.size())
+    return out;
+  // From the start of the range's first line to the end of its last.
+  size_t from = text.rfind('\n', start.offset());
+  from = from == llvm::StringRef::npos ? 0 : from + 1;
+  size_t endOffset = range.end().buffer() == start.buffer()
+                         ? std::max(range.end().offset(), start.offset())
+                         : start.offset();
+  size_t to = text.find('\n', std::min<size_t>(endOffset, text.size()));
+  if (to == llvm::StringRef::npos)
+    to = text.size();
+  forEachLineComment(text.slice(from, to), [&](llvm::StringRef comment) {
+    for (auto &entry : parseLocationComment(comment))
+      out.push_back(llvm::json::Object{{"file", entry.file},
+                                       {"line", int64_t(entry.line)},
+                                       {"column", int64_t(entry.column)}});
+  });
+  return out;
+}
+
 llvm::json::Value
 VerilogDocument::getSignalDrivers(llvm::StringRef moduleName,
                                   const SignalDriversQuery &query) {
   auto *body = findModule(moduleName);
   if (!body)
     return nullptr;
-  const ModuleDriverIndex *index;
-  {
-    std::lock_guard<std::mutex> lock(driverIndexMutex);
-    auto &entry =
-        driverIndices[llvm::StringRef(body->name.data(), body->name.size())];
-    if (!entry)
-      entry = std::make_unique<ModuleDriverIndex>(*body);
-    index = entry.get();
+  auto location = [&](slang::SourceRange r) { return getLspLocation(r); };
+  auto comments = [&](slang::SourceRange r) { return getLocationComments(r); };
+  return getModuleIndex(*body).query(query, SourceMapper{location, comments});
+}
+
+llvm::json::Value VerilogDocument::getSources(const SourceQuery &query) {
+  if (failed(compilation))
+    return nullptr;
+  auto location = [&](slang::SourceRange r) { return getLspLocation(r); };
+  auto comments = [&](slang::SourceRange r) { return getLocationComments(r); };
+  SourceMapper mapper{location, comments};
+  switch (query.kind) {
+  case SourceQuery::Kind::ModuleSymbols:
+  case SourceQuery::Kind::SignalSources: {
+    auto *body = findModule(query.module);
+    if (!body)
+      return nullptr;
+    auto &index = getModuleIndex(*body);
+    if (query.kind == SourceQuery::Kind::ModuleSymbols)
+      return index.symbols(mapper);
+    std::optional<llvm::StringRef> instance;
+    if (query.instance)
+      instance = *query.instance;
+    return index.signalSources(query.signal, instance, mapper);
   }
-  return index->query(
-      query, [&](slang::SourceRange range) { return getLspLocation(range); });
+  case SourceQuery::Kind::SignalsAtSource: {
+    llvm::json::Array out;
+    auto fileName = llvm::sys::path::filename(query.file);
+    for (const auto *inst : (*compilation)->getRoot().topInstances)
+      if (inst->body.location.buffer() == mainBufferId)
+        getModuleIndex(inst->body)
+            .signalsAtSource(fileName, query.line, mapper, out);
+    return out;
+  }
+  }
+  return nullptr;
 }

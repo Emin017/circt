@@ -171,6 +171,11 @@ VerilogTextFile::getSignalDrivers(llvm::StringRef moduleName,
   return doc ? doc->getSignalDrivers(moduleName, query) : nullptr;
 }
 
+llvm::json::Value VerilogTextFile::getSources(const SourceQuery &query) {
+  auto doc = getDocument();
+  return doc ? doc->getSources(query) : nullptr;
+}
+
 std::shared_ptr<VerilogDocument> VerilogTextFile::getDocument() {
   std::scoped_lock<std::shared_mutex> lk(docMutex);
   return document;

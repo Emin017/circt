@@ -22,6 +22,7 @@
 #include "llvm/ADT/StringExtras.h"
 
 #include "../Utils/LSPUtils.h"
+#include "LocationComments.h"
 #include "VerilogIndex.h"
 
 using namespace circt::lsp;
@@ -221,89 +222,23 @@ void VerilogIndex::initialize(slang::ast::Compilation &compilation) {
   parseSourceLocation();
 }
 
-void VerilogIndex::parseSourceLocation(StringRef toParse) {
-  // No multiline entries.
-  if (toParse.contains('\n'))
-    return;
+void VerilogIndex::parseSourceLocation() {
+  auto &sourceMgr = getSlangSourceManager();
+  StringRef text(sourceMgr.getSourceText(getBufferId()));
 
-  StringRef filePath;
-  SmallVector<StringRef, 3> fileLineColStrs;
-
-  // Parse the source location emitted by ExportVerilog, e.g.
-  // @[foo.mlir:1:10, :20:30, bar.mlir:2:{30, 40}]
-  for (auto chunk : llvm::split(toParse, ", ")) {
-    fileLineColStrs.clear();
-    chunk.split(fileLineColStrs, ':');
-    if (fileLineColStrs.size() != 3)
-      continue;
-
-    auto filePathMaybeEmpty = fileLineColStrs[0].trim();
-    // If the file path is empty, use the previous file path.
-    if (!filePathMaybeEmpty.empty())
-      filePath = filePathMaybeEmpty;
-
-    auto line = fileLineColStrs[1].trim();
-    auto column = fileLineColStrs[2].trim();
-
-    uint32_t lineInt;
-    // Line must be always valid.
-    if (line.getAsInteger(10, lineInt))
-      continue;
-
-    // A pair of column and start location. Start location may include filepath
-    // and line string.
-    SmallVector<std::pair<StringRef, const char *>> columns;
-
-    // Column string may contains several columns like `{col1, col2, ...}`.
-    if (column.starts_with('{') && column.ends_with('}')) {
-      bool first = true;
-      for (auto str : llvm::split(column.drop_back().drop_front(), ',')) {
-        columns.emplace_back(str,
-                             first ? filePathMaybeEmpty.data() : str.data());
-        first = false;
-      }
-    } else {
-      columns.push_back({column, filePathMaybeEmpty.data()});
-    }
-
-    // Insert the interval into the interval map.
-    for (auto [column, start] : columns) {
-      uint32_t columnInt;
-      if (column.getAsInteger(10, columnInt))
-        continue;
-      auto loc = mlir::FileLineColRange::get(&mlirContext, filePath,
-                                             lineInt - 1, columnInt - 1,
-                                             lineInt - 1, columnInt - 1);
-      const char *end = column.end();
+  // Map the characters naming each location in ExportVerilog's location
+  // comments, in either style (see LocationComments.h), to that location.
+  forEachLineComment(text, [&](StringRef comment) {
+    for (auto &entry : parseLocationComment(comment)) {
+      auto loc = mlir::FileLineColRange::get(&mlirContext, entry.file,
+                                             entry.line - 1, entry.column - 1,
+                                             entry.line - 1, entry.column - 1);
+      const char *start = entry.text.begin();
+      const char *end = entry.text.end();
       if (!intervalMap.overlaps(start, end))
         intervalMap.insert(start, end, loc);
     }
-  }
-}
-
-void VerilogIndex::parseSourceLocation() {
-  auto &sourceMgr = getSlangSourceManager();
-  auto getMainBuffer = sourceMgr.getSourceText(getBufferId());
-  StringRef text(getMainBuffer);
-
-  // Loop over comments starting with "@[", and parse the source location.
-  // TODO: Consider supporting other location format. This is currently
-  // very specific to `locationInfoStyle=WrapInAtSquareBracket`.
-  while (true) {
-    // Find the source location from the text.
-    StringRef start = "// @[";
-    auto loc = text.find(start);
-    if (loc == StringRef::npos)
-      break;
-
-    text = text.drop_front(loc + start.size());
-    auto endPos = text.find_first_of("]\n");
-    if (endPos == StringRef::npos)
-      break;
-    auto toParse = text.take_front(endPos);
-    circt::lsp::Logger::info(toParse);
-    parseSourceLocation(toParse);
-  }
+  });
 }
 
 void VerilogIndex::insertSymbol(const slang::ast::Symbol *symbol,

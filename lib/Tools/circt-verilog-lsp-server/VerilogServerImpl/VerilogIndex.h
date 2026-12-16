@@ -65,7 +65,6 @@ public:
 private:
   /// Parse source location emitted by ExportVerilog.
   void parseSourceLocation();
-  void parseSourceLocation(llvm::StringRef toParse);
 
   // MLIR context used for generating location attr.
   mlir::MLIRContext mlirContext;

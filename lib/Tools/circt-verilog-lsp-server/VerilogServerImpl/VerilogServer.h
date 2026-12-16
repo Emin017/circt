@@ -84,11 +84,15 @@ public:
                                           llvm::StringRef moduleName);
 
   /// Describe what drives a signal of module `moduleName` defined in the
-  /// given document (see ModuleDriverIndex). Returns null if the document,
+  /// given document (see ModuleIndex). Returns null if the document,
   /// module, signal or port is unknown.
   llvm::json::Value getSignalDrivers(const URIForFile &uri,
                                      llvm::StringRef moduleName,
                                      const SignalDriversQuery &query);
+
+  /// Answer a source location query on the given document (see
+  /// SourceQuery). Returns null if the document, module or signal is unknown.
+  llvm::json::Value getSources(const URIForFile &uri, const SourceQuery &query);
 
 private:
   struct Impl;

@@ -124,3 +124,12 @@ circt::lsp::VerilogServer::getSignalDrivers(const URIForFile &uri,
     return nullptr;
   return fileIt->second->getSignalDrivers(moduleName, query);
 }
+
+llvm::json::Value
+circt::lsp::VerilogServer::getSources(const URIForFile &uri,
+                                      const SourceQuery &query) {
+  auto fileIt = impl->files.find(uri.file());
+  if (fileIt == impl->files.end())
+    return nullptr;
+  return fileIt->second->getSources(query);
+}

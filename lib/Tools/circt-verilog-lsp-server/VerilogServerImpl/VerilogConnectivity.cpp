@@ -25,12 +25,14 @@
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/types/Type.h"
+#include "slang/syntax/AllSyntax.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/Path.h"
 
 #include <optional>
 
@@ -50,13 +52,30 @@ llvm::json::Array toJSON(const NameSet &names) {
   return out;
 }
 
+/// Collects the names of the values an expression refers to. An expression
+/// slang could not fully bind, e.g. one with a hierarchical name into a
+/// module missing from the compilation, still contributes the names in the
+/// parts it did bind.
+struct NameCollector
+    : ast::ASTVisitor<NameCollector,
+                      ast::VisitFlags::AllGood | ast::VisitFlags::Bad> {
+  explicit NameCollector(NameSet &names) : names(names) {}
+  NameSet &names;
+
+  void handle(const ast::NamedValueExpression &named) {
+    if (!named.symbol.name.empty())
+      names.insert(toRef(named.symbol.name));
+  }
+  void handle(const ast::InvalidExpression &invalid) {
+    if (invalid.child)
+      invalid.child->visit(*this);
+  }
+};
+
 /// Names of all values an expression refers to.
 void collectNames(const ast::Expression &expr, NameSet &names) {
-  expr.visit(
-      ast::makeVisitor([&](auto &, const ast::NamedValueExpression &named) {
-        if (!named.symbol.name.empty())
-          names.insert(toRef(named.symbol.name));
-      }));
+  NameCollector collector(names);
+  expr.visit(collector);
 }
 
 /// Names written by the left-hand side of an assignment. Selects such as
@@ -136,6 +155,33 @@ llvm::StringRef plainName(const ast::Expression &expr) {
   return {};
 }
 
+/// The statement or declaration containing `node`: the generator's location
+/// comments end its lines. `fallback` without one.
+slang::SourceRange enclosingStatement(const slang::syntax::SyntaxNode *node,
+                                      slang::SourceRange fallback) {
+  using slang::syntax::SyntaxKind;
+  // An expression statement or declaration is at most a few levels up (a
+  // declarator sits in a list in its declaration).
+  for (unsigned i = 0; node && i < 4; ++i, node = node->parent) {
+    switch (node->kind) {
+    case SyntaxKind::ExpressionStatement:
+    case SyntaxKind::ContinuousAssign:
+    case SyntaxKind::DataDeclaration:
+    case SyntaxKind::NetDeclaration:
+      return node->sourceRange();
+    default:
+      break;
+    }
+  }
+  return fallback;
+}
+
+/// The range of a symbol's name.
+slang::SourceRange nameRange(const ast::Symbol &symbol) {
+  return {symbol.location,
+          symbol.location + std::max<size_t>(symbol.name.size(), 1)};
+}
+
 //===----------------------------------------------------------------------===//
 // Records of a module's assignments and connections
 //===----------------------------------------------------------------------===//
@@ -156,6 +202,9 @@ struct AssignmentRecord {
   const ast::Expression *lhs = nullptr;
   const ast::Expression *rhs = nullptr;
   slang::SourceRange range;
+  /// The whole statement or declaration, whose lines carry its location
+  /// comments.
+  slang::SourceRange statementRange;
   bool procedural = false;
   llvm::SmallVector<GuardRecord, 2> guards;
   /// The event control of the enclosing procedural block, if any.
@@ -175,8 +224,14 @@ struct InstanceRecord {
   llvm::SmallVector<PortConnectionRecord, 8> ports;
 };
 
+struct PortRecord {
+  llvm::StringRef name;
+  ast::ArgumentDirection direction;
+  slang::SourceRange range;
+};
+
 struct ModuleRecords {
-  llvm::SmallVector<std::pair<llvm::StringRef, ast::ArgumentDirection>> ports;
+  llvm::SmallVector<PortRecord> ports;
   NameSet declared;
   /// The symbol expressions refer to for each declared name.
   llvm::StringMap<const ast::ValueSymbol *> symbols;
@@ -203,12 +258,14 @@ struct RecordCollector
   }
 
   void addAssignment(const ast::Expression &lhs, const ast::Expression *rhs,
-                     slang::SourceRange range) {
+                     slang::SourceRange range,
+                     const slang::syntax::SyntaxNode *syntax) {
     AssignmentRecord record;
     collectTargets(lhs, record.targets);
     record.lhs = &lhs;
     record.rhs = rhs;
     record.range = range;
+    record.statementRange = enclosingStatement(syntax, range);
     record.procedural = procedural;
     record.guards.assign(guards.begin(), guards.end());
     record.timing = procedural ? timing : nullptr;
@@ -226,8 +283,9 @@ struct RecordCollector
       AssignmentRecord record;
       record.targets.insert(toRef(symbol.name));
       record.rhs = init;
-      record.range = slang::SourceRange(symbol.location,
-                                        symbol.location + symbol.name.size());
+      record.range = nameRange(symbol);
+      record.statementRange =
+          enclosingStatement(symbol.getSyntax(), record.range);
       record.procedural = isProcedural;
       record.timing = isProcedural ? timing : nullptr;
       records.assignments.push_back(std::move(record));
@@ -245,7 +303,8 @@ struct RecordCollector
 
   void visit(const ast::ContinuousAssignSymbol &assign) {
     if (auto *expr = assign.getAssignment().as_if<ast::AssignmentExpression>())
-      addAssignment(expr->left(), &expr->right(), expr->sourceRange);
+      addAssignment(expr->left(), &expr->right(), expr->sourceRange,
+                    assign.getSyntax());
   }
 
   void visit(const ast::ProceduralBlockSymbol &block) {
@@ -290,7 +349,7 @@ struct RecordCollector
     // Assignments outside procedural code are continuous assignments and port
     // connections, which are handled by their enclosing symbols.
     if (procedural)
-      addAssignment(expr.left(), &expr.right(), expr.sourceRange);
+      addAssignment(expr.left(), &expr.right(), expr.sourceRange, expr.syntax);
   }
 
   /// Child instances: record how each port is connected, without descending
@@ -327,7 +386,8 @@ ModuleRecords collectRecords(const ast::InstanceBodySymbol &body) {
     auto *port = symbol->as_if<ast::PortSymbol>();
     if (!port || port->name.empty())
       continue;
-    records.ports.push_back({toRef(port->name), port->direction});
+    records.ports.push_back(
+        {toRef(port->name), port->direction, nameRange(*port)});
     collector.declare(toRef(port->name),
                       port->internalSymbol
                           ? port->internalSymbol->as_if<ast::ValueSymbol>()
@@ -389,9 +449,9 @@ llvm::json::Value circt::lsp::collectModuleConnectivity(
   auto records = collectRecords(body);
 
   llvm::json::Array ports;
-  for (auto [name, direction] : records.ports)
+  for (auto &port : records.ports)
     ports.push_back(llvm::json::Object{
-        {"name", name}, {"direction", directionName(direction)}});
+        {"name", port.name}, {"direction", directionName(port.direction)}});
 
   llvm::json::Array statements;
   for (auto &record : records.assignments) {
@@ -528,7 +588,7 @@ slang::SVInt parseBits(llvm::StringRef bits, const ast::Type &type) {
 
 } // namespace
 
-struct ModuleDriverIndex::Impl {
+struct ModuleIndex::Impl {
   const ast::InstanceBodySymbol &body;
   ModuleRecords records;
   /// Signal name -> indices of the assignments writing it.
@@ -597,8 +657,7 @@ namespace {
 /// which named values are looked up in.
 class Evaluation {
 public:
-  Evaluation(const ModuleDriverIndex::Impl &index,
-             const SignalDriversQuery &query)
+  Evaluation(const ModuleIndex::Impl &index, const SignalDriversQuery &query)
       : index(index), query(query),
         ctx(ast::ASTContext(index.body, ast::LookupLocation::max)) {}
 
@@ -698,7 +757,7 @@ private:
     }
   }
 
-  const ModuleDriverIndex::Impl &index;
+  const ModuleIndex::Impl &index;
   const SignalDriversQuery &query;
   ast::EvalContext ctx;
 };
@@ -754,7 +813,7 @@ selection(const ast::Expression &expr, Evaluation &evaluation,
 
 } // namespace
 
-ModuleDriverIndex::ModuleDriverIndex(const ast::InstanceBodySymbol &body)
+ModuleIndex::ModuleIndex(const ast::InstanceBodySymbol &body)
     : impl(std::make_unique<Impl>(body)) {
   impl->records = collectRecords(body);
   for (auto [i, record] : llvm::enumerate(impl->records.assignments))
@@ -767,13 +826,11 @@ ModuleDriverIndex::ModuleDriverIndex(const ast::InstanceBodySymbol &body)
           impl->childOutputs[name] = {unsigned(i), unsigned(j)};
 }
 
-ModuleDriverIndex::~ModuleDriverIndex() = default;
+ModuleIndex::~ModuleIndex() = default;
 
-llvm::json::Value ModuleDriverIndex::query(
-    const SignalDriversQuery &query,
-    llvm::function_ref<llvm::lsp::Location(slang::SourceRange)> lspLocation)
-    const {
-  LocationConverter toLocation{lspLocation};
+llvm::json::Value ModuleIndex::query(const SignalDriversQuery &query,
+                                     const SourceMapper &mapper) const {
+  LocationConverter toLocation{mapper.location};
   auto &records = impl->records;
   llvm::json::Object reply;
   NameSet needs;
@@ -799,8 +856,10 @@ llvm::json::Value ModuleDriverIndex::query(
                             {"direction", directionName(port->direction)}};
     if (port->expr) {
       auto &expr = connectedExpr(*port->expr);
-      if (expr.sourceRange.start().valid())
+      if (expr.sourceRange.start().valid()) {
         conn["location"] = toLocation(expr.sourceRange);
+        conn["sources"] = mapper.comments(expr.sourceRange);
+      }
       if (auto name = plainName(expr); !name.empty())
         conn["signal"] = name;
       collectNames(expr, needs);
@@ -815,9 +874,9 @@ llvm::json::Value ModuleDriverIndex::query(
     if (!records.declared.contains(name))
       return nullptr;
     llvm::json::Object signal{{"name", name}};
-    for (auto [portName, direction] : records.ports)
-      if (portName == name)
-        signal["direction"] = directionName(direction);
+    for (auto &port : records.ports)
+      if (port.name == name)
+        signal["direction"] = directionName(port.direction);
     reply["signal"] = std::move(signal);
 
     llvm::ArrayRef<unsigned> driverIds;
@@ -826,9 +885,11 @@ llvm::json::Value ModuleDriverIndex::query(
     llvm::json::Array drivers;
     for (auto i : driverIds) {
       auto &record = records.assignments[i];
-      llvm::json::Object driver{{"lhs", toJSON(record.targets)},
-                                {"procedural", record.procedural},
-                                {"location", toLocation(record.range)}};
+      llvm::json::Object driver{
+          {"lhs", toJSON(record.targets)},
+          {"procedural", record.procedural},
+          {"location", toLocation(record.range)},
+          {"sources", mapper.comments(record.statementRange)}};
       if (record.timing) {
         llvm::json::Array edges;
         collectEdges(*record.timing, edges);
@@ -850,8 +911,10 @@ llvm::json::Value ModuleDriverIndex::query(
                              {"module", inst.module},
                              {"port", port.port}};
       auto &expr = connectedExpr(*port.expr);
-      if (expr.sourceRange.start().valid())
+      if (expr.sourceRange.start().valid()) {
         out["location"] = toLocation(expr.sourceRange);
+        out["sources"] = mapper.comments(expr.sourceRange);
+      }
       reply["childOutput"] = std::move(out);
     }
 
@@ -927,4 +990,162 @@ llvm::json::Value ModuleDriverIndex::query(
   reply["needs"] = toJSON(needs);
   reply["childPorts"] = std::move(childPorts);
   return reply;
+}
+
+//===----------------------------------------------------------------------===//
+// Source locations
+//===----------------------------------------------------------------------===//
+
+llvm::json::Value ModuleIndex::symbols(const SourceMapper &mapper) const {
+  LocationConverter toLocation{mapper.location};
+  auto &records = impl->records;
+  llvm::json::Array ports;
+  llvm::StringSet<> portNames;
+  for (auto &port : records.ports) {
+    portNames.insert(port.name);
+    ports.push_back(
+        llvm::json::Object{{"name", port.name},
+                           {"direction", directionName(port.direction)},
+                           {"location", toLocation(port.range)},
+                           {"sources", mapper.comments(port.range)}});
+  }
+  llvm::json::Array declarations;
+  for (auto name : records.declared) {
+    auto it = records.symbols.find(name);
+    if (portNames.contains(name) || it == records.symbols.end())
+      continue;
+    auto &symbol = *it->second;
+    auto range = nameRange(symbol);
+    declarations.push_back(llvm::json::Object{
+        {"name", name},
+        {"location", toLocation(range)},
+        {"sources",
+         mapper.comments(enclosingStatement(symbol.getSyntax(), range))}});
+  }
+  return llvm::json::Object{{"module", toRef(impl->body.name)},
+                            {"ports", std::move(ports)},
+                            {"declarations", std::move(declarations)}};
+}
+
+llvm::json::Value
+ModuleIndex::signalSources(llvm::StringRef signal,
+                           std::optional<llvm::StringRef> instance,
+                           const SourceMapper &mapper) const {
+  LocationConverter toLocation{mapper.location};
+  auto &records = impl->records;
+  llvm::json::Array uses;
+  auto add = [&](slang::SourceRange location, slang::SourceRange statement,
+                 llvm::StringRef role) {
+    uses.push_back(llvm::json::Object{{"location", toLocation(location)},
+                                      {"role", role},
+                                      {"sources", mapper.comments(statement)}});
+  };
+
+  if (instance) {
+    auto inst = llvm::find_if(records.instances, [&](const InstanceRecord &i) {
+      return i.name == *instance;
+    });
+    if (inst == records.instances.end())
+      return nullptr;
+    auto port = llvm::find_if(inst->ports, [&](const PortConnectionRecord &p) {
+      return p.port == signal;
+    });
+    if (port == inst->ports.end())
+      return nullptr;
+    if (port->expr) {
+      auto &expr = connectedExpr(*port->expr);
+      if (expr.sourceRange.start().valid())
+        add(expr.sourceRange, expr.sourceRange, "connected");
+    }
+    return llvm::json::Object{{"uses", std::move(uses)}};
+  }
+
+  if (!records.declared.contains(signal))
+    return nullptr;
+  for (auto &record : records.assignments) {
+    if (record.targets.contains(signal)) {
+      add(record.range, record.statementRange, "driven");
+      continue;
+    }
+    NameSet reads;
+    collectSources(record, reads);
+    for (auto &guard : record.guards)
+      collectGuardNames(guard, reads);
+    if (reads.contains(signal))
+      add(record.range, record.statementRange, "used");
+  }
+  for (auto &inst : records.instances) {
+    for (auto &port : inst.ports) {
+      if (!port.expr)
+        continue;
+      auto &expr = connectedExpr(*port.expr);
+      NameSet names;
+      collectNames(expr, names);
+      if (names.contains(signal) && expr.sourceRange.start().valid())
+        add(expr.sourceRange, expr.sourceRange, "connected");
+    }
+  }
+  return llvm::json::Object{{"uses", std::move(uses)}};
+}
+
+void ModuleIndex::signalsAtSource(llvm::StringRef fileName, unsigned line,
+                                  const SourceMapper &mapper,
+                                  llvm::json::Array &out) const {
+  auto &records = impl->records;
+  llvm::StringRef module = toRef(impl->body.name);
+
+  // The first location of `range`'s comments at `line` of a file named
+  // `fileName`.
+  auto match =
+      [&](slang::SourceRange range) -> std::optional<llvm::json::Value> {
+    for (auto &source : mapper.comments(range)) {
+      auto *object = source.getAsObject();
+      auto file = object ? object->getString("file") : std::nullopt;
+      auto sourceLine = object ? object->getInteger("line") : std::nullopt;
+      if (file && sourceLine && *sourceLine == int64_t(line) &&
+          llvm::sys::path::filename(*file) == fileName)
+        return source;
+    }
+    return std::nullopt;
+  };
+  auto push = [&](llvm::StringRef signal, llvm::StringRef role,
+                  const llvm::json::Value &source,
+                  std::optional<llvm::StringRef> instance) {
+    llvm::json::Object entry{{"module", module},
+                             {"signal", signal},
+                             {"role", role},
+                             {"source", source}};
+    if (instance)
+      entry["instance"] = *instance;
+    out.push_back(std::move(entry));
+  };
+
+  for (auto &record : records.assignments) {
+    auto source = match(record.statementRange);
+    if (!source)
+      continue;
+    for (auto target : record.targets)
+      push(target, "driven", *source, std::nullopt);
+    NameSet reads;
+    collectSources(record, reads);
+    for (auto name : reads)
+      push(name, "used", *source, std::nullopt);
+  }
+  for (auto &inst : records.instances) {
+    for (auto &port : inst.ports) {
+      if (!port.expr)
+        continue;
+      auto &expr = connectedExpr(*port.expr);
+      if (!expr.sourceRange.start().valid())
+        continue;
+      auto source = match(expr.sourceRange);
+      if (!source)
+        continue;
+      push(port.port, "driven", *source, inst.name);
+      NameSet names;
+      collectNames(expr, names);
+      for (auto name : names)
+        push(name, "used", *source, std::nullopt);
+    }
+  }
 }
