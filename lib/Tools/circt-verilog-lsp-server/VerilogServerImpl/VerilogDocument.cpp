@@ -40,6 +40,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/Support/FileUtilities.h"
 
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LineIterator.h"
@@ -82,6 +83,7 @@ static inline void
 copyBuffers(slang::driver::Driver &driver,
             const slang::driver::Driver *const projectDriver,
             const llvm::SmallString<256> &mainBufferFileName) {
+  llvm::StringSet<> copied;
   for (auto bId : projectDriver->sourceManager.getAllBuffers()) {
     std::string_view slangRawPath =
         projectDriver->sourceManager.getRawFileName(bId);
@@ -94,17 +96,21 @@ copyBuffers(slang::driver::Driver &driver,
         mainBufferFileName) // skip the file you're already compiling
       continue;
 
-    bool alreadyLoaded = false;
-    for (auto id : driver.sourceManager.getAllBuffers()) {
-      if (driver.sourceManager.getFullPath(id).string() ==
-          slangCanonPath.str()) {
-        alreadyLoaded = true;
-        break;
-      }
-    }
-    if (alreadyLoaded)
+    // Only skip files already handed to the loader by this function. Do not
+    // consult the source manager: parsing the main buffer on its own (to find
+    // its top modules) may already have pulled a project file in through the
+    // library search directories, and such a buffer is not parsed again.
+    if (!copied.insert(slangCanonPath).second)
       continue;
 
+    // A file pulled in that way is already cached under its path, and
+    // assigning text to that path again throws; reuse the cached contents.
+    if (driver.sourceManager.isCached(slangCanonPath.str().str())) {
+      if (auto buffer =
+              driver.sourceManager.readSource(slangCanonPath.str().str()))
+        driver.sourceLoader.addBuffer(*buffer);
+      continue;
+    }
     auto buffer = driver.sourceManager.assignText(
         slangCanonPath.str(), projectDriver->sourceManager.getSourceText(bId));
     driver.sourceLoader.addBuffer(buffer);
